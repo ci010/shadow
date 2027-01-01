@@ -9,17 +9,10 @@ import { dirname, join, parse, relative, sep } from 'node:path'
 import { isMissingRuntimeConfig, normalizeMainDirectoryPath } from './runtime-config.js'
 import { resolveRuntimePaths, type RuntimePathsInput } from '../sidecar/runtime-host.js'
 
-export interface ChildPairInput {
-  readonly endpoint: string
-  readonly offerId: string
-  readonly irohInvitation?: string
-  readonly pin: string
-  readonly displayName: string
-  readonly dataDir: string
-  readonly workdir: string
-  readonly allowInsecureLocalTransport: boolean
-  readonly executionConsent: true
-}
+import type { ChildPairInput, ChildSetupInfo } from './contract.js'
+
+export type { ChildPairInput, ChildSetupInfo } from './contract.js'
+
 export interface ChildConfig {
   readonly version: 1
   readonly mode: 'child'
@@ -29,17 +22,6 @@ export interface ChildConfig {
   readonly allowInsecureLocalTransport: boolean
   readonly allowDeviceHome?: boolean
   readonly workdirs: readonly [{ readonly workdirId: 'desktop-workdir'; readonly rootPath: string; readonly displayName: string }]
-}
-export interface ChildSetupInfo {
-  readonly dataDir: string
-  readonly workdir: string
-  readonly displayName: string
-  readonly endpoint: string
-  readonly allowInsecureLocalTransport: boolean
-  readonly saved: boolean
-  readonly endpointPinned?: boolean
-  readonly fingerprint?: string
-  readonly identityIssue?: 'identity-conflict' | 'identity-unreadable'
 }
 export interface ChildBootstrap {
   info(): Promise<ChildSetupInfo>

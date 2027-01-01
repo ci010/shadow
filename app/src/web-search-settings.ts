@@ -1,7 +1,7 @@
 import { t } from './i18n.ts'
 import { apiUrl, hostBase } from './api-url.ts'
 import { isRecord } from './folders-sidebar.ts'
-import type { WebSearchPatch, WebSearchProvider, WebSearchSelection, WebSearchStatus } from '../../src/config/web-search.ts'
+import type { WebSearchPatch, WebSearchProvider, WebSearchSelection, WebSearchStatus } from '../../src/config/web-search-contract.ts'
 
 export type { WebSearchPatch, WebSearchProvider, WebSearchSelection, WebSearchStatus }
 export const searchKeyProviders: Array<{ id: keyof WebSearchStatus['keys']; label: string }> = [

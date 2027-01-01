@@ -150,3 +150,50 @@ test('shutdown waits for in-flight delivery and rejects a late claim', async t =
   assert.equal(done, true)
   assert.equal(writes.length, 0)
 })
+
+test('only eligible private user messages reset an explicit opt-out, not a plan', t => {
+  const { scheduler, state, host } = setup(t)
+  const plan = state.followUp
+  scheduler.onUserMessage(state)
+  assert.equal(state.followUp, plan)
+  state.followUp = null
+  scheduler.onUserMessage(state, true)
+  assert.equal(state.followUp, null)
+  host.canFollowUp = () => false
+  scheduler.onUserMessage(state)
+  assert.equal(state.followUp, null)
+  host.canFollowUp = () => true
+  scheduler.onUserMessage(state)
+  assert.equal(Object.hasOwn(state, 'followUp'), false)
+})
+
+test('metadata cancellation keeps only a matching disarmed receipt; completion always clears both', t => {
+  const { scheduler, state, writes } = setup(t)
+  const changes = (active: string, completed?: boolean) => {
+    const patch = completed === undefined ? {} : { completed }
+    scheduler.stageMetadata(state, patch, null, active)
+    return patch
+  }
+  assert.deepEqual(changes('wake'), { followUp: null, sessionFollowUp: undefined })
+  state.sessionFollowUp!.dueAt = 0
+  assert.deepEqual(changes('other'), { followUp: null, sessionFollowUp: undefined })
+  assert.deepEqual(changes('wake'), { followUp: null })
+  assert.deepEqual(changes('wake', true), { completed: true, followUp: undefined, sessionFollowUp: undefined })
+  assert.ok(state.followUp && state.sessionFollowUp)
+  assert.deepEqual(writes, [])
+})
+
+test('scheduling requires permission and explicit reopening; omitted plans are untouched', t => {
+  const { scheduler, state, host } = setup(t)
+  state.completed = true
+  const plan = state.followUp
+  assert.throws(() => scheduler.stageMetadata(state, {}, plan), /Reopen/)
+  const changes = { completed: false }
+  scheduler.stageMetadata(state, changes, plan)
+  assert.deepEqual(changes, { completed: false, followUp: plan })
+  host.canFollowUp = () => false
+  assert.throws(() => scheduler.stageMetadata(state, {}, null), /owner Web/)
+  const focus = { focus: 'edit' }
+  scheduler.stageMetadata(state, focus, undefined)
+  assert.deepEqual(focus, { focus: 'edit' })
+})

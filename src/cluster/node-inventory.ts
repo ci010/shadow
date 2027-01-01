@@ -1,24 +1,12 @@
-import type { ExecutionSupport, WorkdirAdvertisement } from '../execution/workdir-contracts.ts'
+import type { WorkdirAdvertisement } from '../execution/workdir-contracts.ts'
+import type { NodeInventoryEntry, NodeInventoryResponse } from './node-inventory-contract.ts'
 import type { InMemoryPairingNodeRegistry } from './registry.ts'
 import type { NodeWebSocketApi } from './node-websocket-api.ts'
 import type { GatewayPlugin } from '../gateway/types.ts'
 import { MANAGED_SESSION_OPERATION } from '../execution/managed-workdir.ts'
 
-export interface NodeInventoryResponse { readonly version: 1; readonly nodes: readonly NodeInventoryEntry[] }
-export interface NodeInventoryEntry {
-  /** Supplied only by the host for authorized device views, not by a node advertisement. */
-  readonly occupancy?: import('../sessions/presence.ts').DeviceOccupancy
-  readonly nodeId: string
-  readonly displayName: string
-  readonly role: 'main' | 'child'
-  readonly connection: 'connected' | 'offline' | 'revoked'
-  readonly executionProtocol: 'compatible' | 'upgrade-required' | 'unknown'
-  readonly workdirs: readonly WorkdirAdvertisement[]
-  readonly support: ExecutionSupport
-  readonly implementationVersion?: string
-  readonly lastSeen?: string
-  readonly supportsManagedSessions?: boolean
-}
+export type { NodeInventoryEntry, NodeInventoryResponse } from './node-inventory-contract.ts'
+
 export function inventoryWorkdir(workdir: WorkdirAdvertisement, connected: boolean): WorkdirAdvertisement {
   return { ...structuredClone(workdir), online: connected && workdir.online }
 }

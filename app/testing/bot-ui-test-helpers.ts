@@ -12,7 +12,7 @@ export const settleBotUi = async () => { await new Promise(resolve => setImmedia
 /** Compiled Vue host renderer, not a browser. Native input/UiSelect mechanics have separate DOM tests. */
 export function mountBotUi(t: TestContext, filename: string, props: Record<string, unknown>, options: { provide?: Map<symbol, unknown>; stubs?: Record<string, Vue.Component> } = {}) {
   function load(filename: string): Vue.Component {
-    const url = new URL(`./components/${filename}`, import.meta.url)
+    const url = new URL(`../src/components/${filename}`, import.meta.url)
     const { descriptor } = parse(readFileSync(url, 'utf8'))
     const source = compileScript(descriptor, { id: filename, inlineTemplate: true }).content
     const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } })

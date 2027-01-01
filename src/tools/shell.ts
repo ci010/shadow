@@ -11,6 +11,7 @@ import {
 } from '../execution/processes/manager.ts'
 import {
   defaultManagedShell,
+  type ExecShell,
   type ManagedShell,
   resolveExecShell,
 } from '../execution/processes/shells.ts'
@@ -67,7 +68,7 @@ const DANGEROUS_PATTERNS = [
   /:(){ :|:& };:/,
 ]
 
-export type ExecShell = ManagedShell | 'javascript'
+export type { ExecShell } from '../execution/processes/shells.ts'
 
 function parseStringArray(value: unknown): string[] {
   if (!Array.isArray(value)) return []

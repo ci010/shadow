@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs'
-import type { SessionPromptContext } from './builder.ts'
+import type { BehaviorFragments, PromptSelection } from './prompt-contract.ts'
 import { resolvePrompt } from './prompt-version.ts'
 
-export type BehaviorFragments = Readonly<Record<string, string>>
+export type { BehaviorFragments } from './prompt-contract.ts'
 export type BehaviorFacts = { channel: string; mode: string; tools: ReadonlySet<string> }
 type Condition = Partial<Record<'tools' | 'channels' | 'modes', string[]>>
 type Block = { text: string; condition?: Condition } | { include: string }
@@ -12,7 +12,7 @@ const modes = new Set(['session', 'task', 'call'])
 export const legacyBehaviorBoundary = '<!-- behavior-v2 -->'
 const bundledFragments = readFileSync(new URL('./behavior-fragments.md', import.meta.url), 'utf8')
 
-export function usesBehaviorMarkdown(ctx: SessionPromptContext): boolean {
+export function usesBehaviorMarkdown(ctx: PromptSelection): boolean {
   if (ctx.promptDraft) return ctx.promptDraft.fragments !== undefined
   if (ctx.subDraft) return false
   return (ctx.promptVersion ?? resolvePrompt(ctx.agent).version) === 'v2' ||

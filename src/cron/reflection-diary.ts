@@ -9,7 +9,7 @@ import type { SessionStore } from '../sessions/session-store.ts'
 import type { Tool } from '../tools/tool.ts'
 import type { ExecutionContext } from '../tools/context.ts'
 import type { CronDispatcher } from './dispatch.ts'
-import type { CronJob } from './service.ts'
+import type { CronJob } from './job.ts'
 import { admissionTime, BASE_BATCHES, DiaryMetrics, type DiaryProfile, HARD_BATCHES, STALE_MS } from './reflection-diary-profile.ts'
 export type { DiaryProfile } from './reflection-diary-profile.ts'
 

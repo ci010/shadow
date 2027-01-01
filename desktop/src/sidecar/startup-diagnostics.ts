@@ -2,35 +2,9 @@ import { appendFileSync, mkdirSync, renameSync, rmSync, statSync } from 'node:fs
 import { dirname, join } from 'node:path'
 import { safeBackendError, safeBackendTiming, safeStorageValidationFailure, type BackendStorageValidationFailure, type BackendStartupError, type BackendStartupTiming } from './backend-startup-diagnostics.js'
 
-export const STARTUP_FAILURE_KINDS = [
-  'spawn-error', 'configuration-error', 'port-conflict', 'readiness-timeout',
-  'early-exit', 'main-unreachable', 'crash',
-] as const
+import { STARTUP_FAILURE_KINDS, type StartupFailureKind } from '../bootstrap/contract.js'
 
-export type StartupFailureKind = typeof STARTUP_FAILURE_KINDS[number]
-
-export interface StartupFailure {
-  readonly role: 'main' | 'child'
-  readonly kind: StartupFailureKind
-  readonly elapsedMs?: number
-}
-
-export function startupFailure(value: {
-  readonly role?: unknown
-  readonly kind?: unknown
-  readonly elapsedMs?: unknown
-}): StartupFailure | undefined {
-  if (
-    (value.role !== 'main' && value.role !== 'child')
-    || !STARTUP_FAILURE_KINDS.includes(value.kind as StartupFailureKind)
-  ) return undefined
-  return {
-    role: value.role,
-    kind: value.kind as StartupFailureKind,
-    ...(typeof value.elapsedMs === 'number' && Number.isSafeInteger(value.elapsedMs) && value.elapsedMs >= 0
-      ? { elapsedMs: value.elapsedMs } : {}),
-  }
-}
+export { STARTUP_FAILURE_KINDS, startupFailure, type StartupFailure, type StartupFailureKind } from '../bootstrap/contract.js'
 
 const EVENTS = [
   'starting', 'spawned', 'ready', 'failed', 'probe-error',

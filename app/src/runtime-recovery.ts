@@ -1,29 +1,8 @@
 import { t, formatNumber } from './i18n.ts'
-export const STARTUP_FAILURE_KINDS = [
-	'spawn-error', 'configuration-error', 'port-conflict', 'readiness-timeout',
-	'early-exit', 'main-unreachable', 'crash',
-] as const
+import { startupFailure as parseRuntimeFailure, type StartupFailure as RuntimeFailure } from '../../desktop/src/bootstrap/contract.ts'
 
-export interface RuntimeFailure {
-	readonly role: 'main' | 'child'
-	readonly kind: typeof STARTUP_FAILURE_KINDS[number]
-	readonly elapsedMs?: number
-}
-
-export function parseRuntimeFailure(value: unknown): RuntimeFailure | undefined {
-	if (typeof value !== 'object' || value === null) return undefined
-	const record = value as Record<string, unknown>
-	if (
-		(record.role !== 'main' && record.role !== 'child')
-		|| !STARTUP_FAILURE_KINDS.includes(record.kind as RuntimeFailure['kind'])
-	) return undefined
-	return {
-		role: record.role,
-		kind: record.kind as RuntimeFailure['kind'],
-		...(typeof record.elapsedMs === 'number' && Number.isSafeInteger(record.elapsedMs) && record.elapsedMs >= 0
-			? { elapsedMs: record.elapsedMs } : {}),
-	}
-}
+export { parseRuntimeFailure, type RuntimeFailure }
+export { STARTUP_FAILURE_KINDS } from '../../desktop/src/bootstrap/contract.ts'
 
 const REASONS: Record<RuntimeFailure['kind'], string> = {
 	get 'spawn-error'() { return t('The runtime process could not be launched. Check that Shadow is installed correctly.') },

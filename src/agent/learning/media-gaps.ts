@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { physicalSessionId } from '../../sessions/session-identity.ts'
-import type { SessionManager } from '../../sessions/session-manager.ts'
+import type { SessionReader } from '../../sessions/ports.ts'
 import type { LearningBatch } from './ledger.ts'
 import { isLearningSourceEligible } from './source-eligibility.ts'
 
@@ -25,7 +25,7 @@ export const mediaParameter = {
 
 /** Check the structured cause of the /full placeholder, never transcript strings.
  * Return only coordinates, not bytes, URLs, reconstructed history or tool arguments. */
-export async function verifyMediaGaps(sessions: SessionManager, projectId: string, batch: LearningBatch,
+export async function verifyMediaGaps(sessions: Pick<SessionReader, 'getHistory' | 'getSessionState' | 'isManagedConversation'>, projectId: string, batch: LearningBatch,
   report: z.infer<typeof mediaGaps>, signal: AbortSignal) {
   const mismatch = () => new Error('mediaGaps requires a matching assigned physical image message. Omit the hint for ordinary partial/blocked review.')
   const sorted = [...report.items].sort((a, b) => a.physicalId === b.physicalId ? a.message - b.message : a.physicalId < b.physicalId ? -1 : 1)

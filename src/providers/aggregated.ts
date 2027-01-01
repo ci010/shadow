@@ -1,4 +1,4 @@
-import type { ToolDefinition } from '../tools/tool.ts'
+import type { ToolDefinition } from '../tools/tool-definition.ts'
 import { modelMessages } from './message-content.ts'
 import type {
   ChatMessage,

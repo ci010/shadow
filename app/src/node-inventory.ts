@@ -1,7 +1,7 @@
 import type { ShadowDesktopApi } from './desktop-bootstrap.ts'
 import { t } from './i18n.ts'
-import type { NodeInventoryEntry, NodeInventoryResponse } from '../../src/cluster/node-inventory.ts'
-import { validateExecutionSupport, validateWorkdirAdvertisement, type WorkdirAdvertisement } from '../../src/execution/workdir-contracts.ts'
+import type { NodeInventoryEntry, NodeInventoryResponse } from '../../src/cluster/node-inventory-contract.ts'
+import { validateExecutionSupport, validateWorkdirAdvertisement, type WorkdirAdvertisement } from '../../src/execution/workdir-advertisement.ts'
 import { isRecord } from './folders-sidebar.ts'
 import { apiUrl, hostBase } from './api-url.ts'
 

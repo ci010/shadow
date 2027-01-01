@@ -2,6 +2,32 @@ import { createHash } from 'node:crypto'
 
 export const SESSION_ITERATION_LIMIT = 1000
 
+const progressGuard = Symbol('host progress guard')
+
+/** A symbol survives the manager's object spread, never editable cron JSON.
+ * These are emergency ceilings, not a normal target for a batch. */
+export function progressLimits(allowedTools: readonly string[]) {
+  return { allowedTools, [progressGuard]: true, inferenceRequests: 128, toolCalls: 384, argumentBytes: 1_048_576 } as const
+}
+
+/** Host-only policy: null explicitly disables aggregate budgets, not the allowlist. */
+export type TrustedExecutionLimits = {
+  allowedTools: readonly string[]
+  [progressGuard]?: true
+  onStall?: (reason: 'repeated' | 'failed') => void
+} & (
+  | { inferenceRequests: number; toolCalls: number; argumentBytes: number }
+  | { inferenceRequests: null; toolCalls?: never; argumentBytes?: never }
+)
+
+export function hasProgressGuard(limits: TrustedExecutionLimits): boolean { return !!limits[progressGuard] }
+
+export interface AutomationBudget {
+  maxInferenceRequests?: number
+  maxToolCalls?: number
+  onExhausted?: (kind: 'inference request' | 'tool') => void
+}
+
 /** One vote per completed inference, not per parallel tool call. Keep only
  * digests; a changed result for the same invocation is new evidence. */
 export class ExecutionProgress {

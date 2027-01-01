@@ -1,12 +1,7 @@
-import type { FolderRecord } from './contracts.ts'
+import type { FolderRecord, WorkspaceLineage } from './contracts.ts'
 
-/** Optional, versioned extension: old records remain roots with unknown ownership. */
-export interface WorkspaceLineage {
-  version: 1
-  parentId: string
-  backend: 'git-worktree' | 'layerfs'
-  ownership: 'shadow-derived'
-}
+export type { WorkspaceLineage } from './contracts.ts'
+
 export function parseWorkspaceLineage(value: unknown): WorkspaceLineage {
   const item = value as WorkspaceLineage
   if (!item || item.version !== 1 || typeof item.parentId !== 'string' || !item.parentId ||

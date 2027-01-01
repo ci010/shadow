@@ -1,6 +1,6 @@
 import { cronAttention } from '../tools/automation-publish.ts'
 import { redactRuntimeText } from '../runtime/diagnostic-log.ts'
-import type { SessionManager } from './session-manager.ts'
+import type { SessionResults } from './ports.ts'
 import type { SessionState } from './session-store.ts'
 
 export class ReplyError extends Error {
@@ -41,7 +41,9 @@ export function eligiblePublication(state: SessionState, id: string, projectId: 
     failed, timedOut: ref.attentionFailure === 'timeout' }
 }
 
-export async function publicationSnapshot(sessions: SessionManager, state: SessionState, projectId: string) {
+export async function publicationSnapshot(
+  sessions: SessionResults, state: SessionState, projectId: string,
+) {
   const runSessionId = state.sessionId
   const ref = eligiblePublication(state, runSessionId, projectId)
   if (!ref) throw new ReplyError(404, 'result_unavailable')

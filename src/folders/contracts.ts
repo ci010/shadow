@@ -1,7 +1,25 @@
-import type { WorkdirRefV2 } from '../sessions/locality.ts'
+import type { WorkdirRefV2 } from '../sessions/workdir-ref.ts'
+import type { RemoteLayerFSLocation } from '../execution/layerfs/remote-location.ts'
 import type { WorkdirIdentityV1 } from '../execution/workdir-identity.ts'
 
-import type { WorkspaceLineage } from './lineage.ts'
+export class FolderError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+    readonly status: 400 | 404 | 409 | 500 | 503 = 400,
+  ) {
+    super(message)
+    this.name = 'FolderError'
+  }
+}
+
+/** Optional, versioned extension: old records remain roots with unknown ownership. */
+export interface WorkspaceLineage {
+  version: 1
+  parentId: string
+  backend: 'git-worktree' | 'layerfs'
+  ownership: 'shadow-derived'
+}
 
 interface FolderBase {
   lineage?: WorkspaceLineage
@@ -29,7 +47,7 @@ export interface RemoteFolderRecord extends FolderBase {
 export interface LayerFSFolderRecord extends FolderBase {
   kind: 'layerfs'
   /** Target-owned LayerFS service binding; absent means the local Project service. */
-  location?: import('../execution/layerfs/remote-contract.ts').RemoteLayerFSLocation
+  location?: RemoteLayerFSLocation
   mount: string
   workdir: WorkdirRefV2
 }

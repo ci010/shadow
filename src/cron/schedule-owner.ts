@@ -3,9 +3,9 @@ import { DEVICE_HOME_WORKDIR } from '../execution/device-home.ts'
 import { isManagedWorkdir } from '../execution/managed-workdir.ts'
 import { localFolderWorkdirRef, LOCAL_NODE_ID, type WorkdirRefV2 } from '../sessions/locality.ts'
 import { isDirectOwnerTurn, isOwnerSession } from '../sessions/owner-policy.ts'
-import type { SessionManager } from '../sessions/session-manager.ts'
+import type { ScheduledSessions, SessionReader } from '../sessions/ports.ts'
 import type { ExecutionContext } from '../tools/context.ts'
-import type { CronJobDef } from './service.ts'
+import type { CronJobDef } from './job.ts'
 
 /** Use the current Project's registered selector and live operation checks. Never persist
  * a display path, a device home, the author's session root or an executor. */
@@ -46,23 +46,25 @@ export function independentScheduleLocality({ folderId, workdir, initiativeId }:
   return { ...scope, folderId, workdir: { ...workdir } }
 }
 
+type OwnerSessions = Pick<SessionReader, 'getSessionState' | 'isManagedConversation'>
 type ScheduleContext = Pick<ExecutionContext, 'sessionId'> & Partial<ExecutionContext>
 
-function privateOwner(sessions: SessionManager, id: string, projectId: string): boolean {
+function privateOwner(sessions: OwnerSessions, id: string, projectId: string): boolean {
   const state = sessions.getSessionState(id)
   return !!state && state.sessionId === id && isOwnerSession(state, projectId) && !state.channelBoundary &&
     !state.channelSource && !state.serviceGeneration && !state.automaticWork && !sessions.isManagedConversation(id)
 }
 
 /** Only host-authenticated private Web input may stamp a transferable Project owner. */
-export function scheduleOwnerProject(sessions: SessionManager | undefined, context: ScheduleContext): string | undefined {
+export function scheduleOwnerProject(sessions: OwnerSessions | undefined, context: ScheduleContext): string | undefined {
   if (!sessions || !context.projectId || context.channel !== 'web' || !isDirectOwnerTurn({ ...context, channel: context.channel })) return
   if (privateOwner(sessions, context.sessionId, context.projectId)) return context.projectId
 }
 
 /** Called after Workflow authorization. An origin id alone is not proof of ownership
  * once its session disappears. Legacy jobs can still use a live owner record. */
-export function canManageSchedule(sessions: SessionManager | undefined, context: ScheduleContext, job: CronJobDef | undefined): boolean {
+export function canManageSchedule(sessions: OwnerSessions & Pick<ScheduledSessions, 'assertCanScheduleSession'> | undefined,
+  context: ScheduleContext, job: CronJobDef | undefined): boolean {
   if (!job || job.program || job.botWake || job.executionLimits || job.source === 'learning' || !job.task ||
     (job.event && (job.event.type !== 'cron-tick' || job.event.source !== 'cron' || job.event.meta)) ||
     (job.ownerProjectId !== undefined && job.ownerProjectId !== context.projectId)) return false

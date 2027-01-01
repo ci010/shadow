@@ -1,6 +1,6 @@
 import { readLiveTimeouts } from './live-timeouts.ts'
 import { projectionKinds, type ProjectionTopic } from '../../src/realtime/projection-wire.ts'
-import type { PresenceReport } from '../../src/sessions/presence.ts'
+import type { PresenceReport } from '../../src/sessions/presence-contract.ts'
 import { t } from './i18n.ts'
 import {
   isRealtimeCursor, isRealtimeEnvelope, isRealtimeTopic, realtimeTopicKey, REALTIME_MAX_TOPICS,

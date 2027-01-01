@@ -1,13 +1,14 @@
 import type { SessionState } from './session-store.ts'
 import type { SessionReader } from './ports.ts'
-import type { ExecutionContext } from '../tools/context.ts'
+
+interface ExecutionActor { sessionId: string; projectId?: string; signal: AbortSignal }
 
 /** Per-command foreground exec limit inside a call, not a deadline for the call itself. */
 export const MAX_CALL_TIMEOUT_MS = 120_000
 
 type ExecutionAccess = Pick<SessionReader, 'getSessionState' | 'assertFolderAccess' | 'getDelegationOwner'>
 
-export function assertExecutionActor(sessions: Pick<ExecutionAccess, 'getSessionState' | 'assertFolderAccess'>, context: ExecutionContext): void {
+export function assertExecutionActor(sessions: Pick<ExecutionAccess, 'getSessionState' | 'assertFolderAccess'>, context: ExecutionActor): void {
   context.signal.throwIfAborted()
   const owner = sessions.getSessionState(context.sessionId)
   if (!owner || !context.projectId || owner.projectId !== context.projectId) {
@@ -16,7 +17,7 @@ export function assertExecutionActor(sessions: Pick<ExecutionAccess, 'getSession
   sessions.assertFolderAccess(context.sessionId)
 }
 
-export function assertOwnedExecution(sessions: ExecutionAccess, executionId: string, context: ExecutionContext): SessionState {
+export function assertOwnedExecution(sessions: ExecutionAccess, executionId: string, context: ExecutionActor): SessionState {
   assertExecutionActor(sessions, context)
   const state = sessions.getSessionState(executionId)
   if (!state || state.projectId !== context.projectId || sessions.getDelegationOwner(executionId) !== context.sessionId) {
@@ -30,7 +31,7 @@ export function assertOwnedExecution(sessions: ExecutionAccess, executionId: str
 /** Historical receipt access never grants live cancellation or message admission. */
 export async function assertOwnedHistoricalExecution(
   sessions: ExecutionAccess & Partial<Pick<SessionReader, 'readSessionState' | 'assertHistoricalFolderAccess'>>,
-  executionId: string, context: ExecutionContext,
+  executionId: string, context: ExecutionActor,
 ): Promise<SessionState> {
   assertExecutionActor(sessions, context)
   const state = sessions.readSessionState ? await sessions.readSessionState(executionId) : sessions.getSessionState(executionId)

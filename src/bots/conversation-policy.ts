@@ -18,7 +18,6 @@ import type { FolderRegistry } from '../folders/registry.ts'
 import { CapabilityFilesystem, FILESYSTEM_READ_OPERATION } from '../execution/capability-filesystem.ts'
 import { executeRemoteFilesystemText } from '../execution/remote-filesystem-client.ts'
 import type { Executor } from '../execution/executor.ts'
-import type { DirectoryBots } from './runtime.ts'
 import { assertSupportedJsonSchema, validateJsonSchema } from '../execution/grants.ts'
 import { conversationBindingKey, type ResolvedConversationPolicy, type PolicyTool } from './contracts.ts'
 import type { SessionState } from '../sessions/session-store.ts'
@@ -63,6 +62,14 @@ export function validateToolArguments(schema: Record<string, unknown>, args: Rec
   }
 }
 
+/** Policy resolution needs live binding checks and the existing authorized executor, not deployment management. */
+interface ConversationBots {
+  isManaged(address: ChannelAddress): boolean
+  resolve(address: ChannelAddress): ResolvedConversationPolicy | undefined
+  execute(botId: string, revision: string, allowedTools: readonly string[], name: string,
+    args: Record<string, unknown>, context: ExecutionContext): Promise<unknown>
+}
+
 export class DirectoryBotService implements ConversationPolicies {
   private publishing = false
 
@@ -76,9 +83,7 @@ export class DirectoryBotService implements ConversationPolicies {
     baseTools?: Tools
     /** Optional resolver for built-in dynamic channel tools (e.g. feishu_history / feishu_message_get) when enabled via ToolSets. */
     channelTools?: (name: string) => import('../tools/tool.ts').Tool | undefined
-  }, private readonly bots: DirectoryBots) {}
-
-  private get policyStore() { return this.bots }
+  }, private readonly bots: ConversationBots) {}
 
   address(sessionId: string): ChannelAddress | undefined {
     const address = channelAddressFromSessionId(sessionId)
@@ -89,14 +94,14 @@ export class DirectoryBotService implements ConversationPolicies {
   personal?(sessionId: string): { agent: string; prompt: string; assertCurrent?: () => void } | undefined
   managed(sessionId: string): boolean {
     const address = this.address(sessionId)
-    return !!address && this.policyStore.isManaged(address)
+    return !!address && this.bots.isManaged(address)
   }
 
   resolve(sessionId: string): ResolvedConversationPolicy | undefined {
     const address = this.address(sessionId)
     if (!address) return undefined
-    const policy = this.policyStore.resolve(address)
-    if (!policy?.binding.enabled && this.policyStore.isManaged(address)) {
+    const policy = this.bots.resolve(address)
+    if (!policy?.binding.enabled && this.bots.isManaged(address)) {
       throw new ConversationAssignmentUnavailable('This conversation agent is disabled or no longer published. Ask the Project owner to configure it.')
     }
     return policy

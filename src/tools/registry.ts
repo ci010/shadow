@@ -1,5 +1,5 @@
 import { isWorkTool } from './work-names.ts'
-import { ExecutionProgress, SESSION_ITERATION_LIMIT } from '../agent/context/execution-budget.ts'
+import { ExecutionProgress, SESSION_ITERATION_LIMIT, hasProgressGuard, type AutomationBudget, type TrustedExecutionLimits } from '../agent/context/execution-budget.ts'
 import { executionTargetParameters, workspaceArguments } from './execution-target.ts'
 import type { FolderRecord } from '../folders/contracts.ts'
 import { trace } from '@opentelemetry/api'
@@ -12,16 +12,27 @@ import type { NativeMedia, VideoSource } from '../providers/native-media.ts'
 import type { McpConnection } from '../mcp/client.ts'
 import { allowedSubagentModes, executionModeAllowsTool, type ExecutionMode } from '../sessions/execution-mode.ts'
 import { CallTool } from './call.ts'
-import type { AutomationPublishTool } from './automation-publish.ts'
 import { isDelegationToolAllowed } from '../utils/tool-allow.ts'
 import { MAX_CALL_TIMEOUT_MS } from '../sessions/execution-scope.ts'
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv-provider.js'
 import type { JsonSchemaType, JsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/types.js'
 import { redactMcpText } from '../mcp/errors.ts'
-import type { WorkToolGuard } from '../sessions/work-alignment.ts'
+import type { WorkStamp } from '../initiatives/work-contract.ts'
 import { isVirtualPath } from '../vfs/virtual-fs.ts'
 import { channelSupportsAsk, CHAT_QUESTION_GUIDANCE } from './ask-policy.ts'
+
+export { progressLimits, type TrustedExecutionLimits } from '../agent/context/execution-budget.ts'
+
 type Tool = TypedTool<ToolResult>
+type ReportTool = TypedTool & { readonly name: 'report' }
+
+export interface WorkToolGuard {
+  required?(sessionId: string): boolean
+  snapshot(sessionId: string): WorkStamp[]
+  prompt(sessionId: string, context?: ExecutionContext): string
+  current(stamps: WorkStamp[]): boolean
+  before(tool: Tool, args: Record<string, unknown>, context: ExecutionContext): { finish(failed: boolean, effect?: 'none' | 'returned'): string } | undefined
+}
 
 export type ToolExecutionPolicy = (tool: Tool, args: Record<string, unknown>, context: ExecutionContext) => string | undefined
 
@@ -313,24 +324,6 @@ export class Tools {
   }
 }
 
-const progressGuard = Symbol('host progress guard')
-
-/** A symbol survives the manager's object spread, never editable cron JSON.
- * These are emergency ceilings, not a normal target for a batch. */
-export function progressLimits(allowedTools: readonly string[]) {
-  return { allowedTools, [progressGuard]: true, inferenceRequests: 128, toolCalls: 384, argumentBytes: 1_048_576 } as const
-}
-
-/** Host-only policy: null explicitly disables aggregate budgets, not the allowlist. */
-export type TrustedExecutionLimits = {
-  allowedTools: readonly string[]
-  [progressGuard]?: true
-  onStall?: (reason: 'repeated' | 'failed') => void
-} & (
-  | { inferenceRequests: number; toolCalls: number; argumentBytes: number }
-  | { inferenceRequests: null; toolCalls?: never; argumentBytes?: never }
-)
-
 // Two typical complete non-ASCII lessons (8000 UTF-16 units + JSON),
 // then two concise receipt attempts. Oversize calls still hit the hard cap.
 const publicationReserve = { calls: 4, bytes: 2 * 26000 + 2 * 8000 }
@@ -397,11 +390,7 @@ export class SessionTools extends Tools {
     this.inferenceRequestLimit = limits.inferenceRequests
   }
   /** Additional fresh-run caps. Explicit null is unbounded; undefined uses the normal loop ceiling. */
-  tightenAutomationBudget({ maxInferenceRequests, maxToolCalls, onExhausted }: {
-    maxInferenceRequests?: number
-    maxToolCalls?: number
-    onExhausted?: (kind: 'inference request' | 'tool') => void
-  }): void {
+  tightenAutomationBudget({ maxInferenceRequests, maxToolCalls, onExhausted }: AutomationBudget): void {
     this.onBudgetExhausted = onExhausted
     if (maxInferenceRequests !== undefined) {
       const current = this.inferenceRequestLimit === undefined ? SESSION_ITERATION_LIMIT : this.inferenceRequestLimit
@@ -416,7 +405,7 @@ export class SessionTools extends Tools {
   }
   setTrustedLimits(limits: TrustedExecutionLimits): void {
     this.trustedAllowlist = [...limits.allowedTools]
-    this.progress = limits[progressGuard] ? new ExecutionProgress(limits.onStall) : undefined
+    this.progress = hasProgressGuard(limits) ? new ExecutionProgress(limits.onStall) : undefined
     if (limits.inferenceRequests === null) {
       this.trustedBudgets = undefined
       this.inferenceRequestLimit = null
@@ -488,10 +477,10 @@ export class SessionTools extends Tools {
     return this.allowed ? this.allowed.has('work') : !this.blocked?.has('work')
   }
 
-  private automationPublisher?: AutomationPublishTool
+  private automationPublisher?: ReportTool
 
   /** A terminal reply format, not a dynamic tool or a capability inherited by leaf snapshots. */
-  enableAutomationPublish(tool: AutomationPublishTool): void {
+  enableAutomationPublish(tool: ReportTool): void {
     if (!this.scope || this.scope.mode === 'call' || this.scope.deferred || this.blocked?.has(tool.name)
       || (this.trustedAllowlist && !this.trustedAllowlist.includes(tool.name))) return
     this.base = this.base.withTool(tool)

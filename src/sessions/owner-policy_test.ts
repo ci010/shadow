@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { isOwnerSession } from './owner-policy.ts'
+import { isDirectOwnerTurn, isOwnerSession } from './owner-policy.ts'
 import type { SessionState } from './session-store.ts'
 test('owner session eligibility preserves non-default Project and legacy durable mode but rejects children and foreign actors', () => {
   const state: SessionState = {sessionId:'web:owner',projectId:'non-default',segmentIndex:0}
@@ -9,6 +9,18 @@ test('owner session eligibility preserves non-default Project and legacy durable
   for (const patch of [{projectId:'default'},{sessionId:'discord:owner'},{parentSessionId:'web:parent'},{mode:'task' as const},{mode:'call' as const}]) {
     assert.equal(isOwnerSession({...state,...patch},'non-default'),false)
   }
+})
+
+test('direct owner checks require private user provenance even without a tool registry', () => {
+  const actor = { sessionId: 'web:owner', channel: 'web', inputSource: 'user', admin: true } as const
+  assert.ok(isDirectOwnerTurn(actor))
+  assert.ok(isDirectOwnerTurn({ ...actor, tools: { executionMode: 'session' } }))
+  for (const executionMode of ['call', 'task', undefined] as const) {
+    assert.equal(isDirectOwnerTurn({ ...actor, tools: { executionMode } }), false)
+  }
+  assert.equal(isDirectOwnerTurn({ ...actor, isGroup: true }), false)
+  assert.equal(isDirectOwnerTurn({ ...actor, admin: false }), false)
+  assert.equal(isDirectOwnerTurn({ ...actor, memoryAccess: { sessionId: actor.sessionId, projectId: 'p', epoch: 'x' } }), false)
 })
 
 test('BOT ownership follows only live same-Project Web execution lineage', async () => {
@@ -32,7 +44,7 @@ test('BOT ownership follows only live same-Project Web execution lineage', async
 })
 
 test('device ownership admits continuations and call/task lineage only, without relaxing direct-owner capabilities', async () => {
-  const { deviceWebExecutionOwner, isDirectOwnerTurn } = await import('./owner-policy.ts')
+  const { deviceWebExecutionOwner } = await import('./owner-policy.ts')
   const root: SessionState = { sessionId: 'web:root', projectId: 'p', segmentIndex: 0 }
   const states = new Map<string, SessionState>([[root.sessionId, root]])
   const owner = (id: string) => deviceWebExecutionOwner(id, 'p', id => states.get(id))

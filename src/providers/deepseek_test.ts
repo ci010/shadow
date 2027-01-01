@@ -11,7 +11,7 @@ import { resolveContextWindow } from './model-registry.ts'
 import { openaiResponses } from './openai-responses.ts'
 import { providerPlugin } from './routes.ts'
 import type { ChatMessage, ContentPart, LLMProviderOptions } from './provider.ts'
-import type { ToolDefinition } from '../tools/tool.ts'
+import type { ToolDefinition } from '../tools/tool-definition.ts'
 
 const model = 'deepseek-flash'
 const image: ContentPart = { type: 'image_url', image_url: { url: 'data:image/png;base64,c3ludGhldGlj', detail: 'high' } }

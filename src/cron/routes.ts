@@ -4,7 +4,7 @@ import { workDispatchConfigSchema, WORK_DISPATCH_ID, type WorkDispatchConfig } f
 import { AutomationProfileService, isAutomationPeriod } from './profile.ts'
 import type { SessionManager } from '../sessions/session-manager.ts'
 import type { CronService } from './service.ts'
-import { cronContextMode } from './service.ts'
+import { cronContextMode } from './job.ts'
 import { REFLECTION_DIARY_ID } from './defaults.ts'
 import { LEARNING_AUTOMATIONS, SYSTEM_AUTOMATIONS, resolveAutomationSession, type AutomationSummary, type AutomationRunSummary, type LearningOutcome } from './contracts.ts'
 

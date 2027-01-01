@@ -59,6 +59,30 @@ export class FollowUpScheduler {
 
   hasInput(input: SessionInput): boolean { return this.inputs.has(input) }
 
+  onUserMessage(state: SessionState, isGroup?: boolean): void {
+    if (state.followUp === null && this.host.canFollowUp(state) && !isGroup) delete state.followUp
+  }
+
+  /** Stage plan and receipt changes in the caller's atomic self-metadata write. */
+  stageMetadata(state: SessionState, changes: Partial<SessionState>, plan: SessionState['followUp'], activeRequestId?: string): void {
+    if (plan !== undefined) {
+      if (!this.host.canFollowUp(state)) throw new Error('Follow-up is available only in ordinary owner Web sessions')
+      if (plan && changes.completed === undefined && state.completed) {
+        throw new Error('Reopen the session with completed: false before scheduling follow-up')
+      }
+      changes.followUp = plan
+    }
+    const wake = state.sessionFollowUp
+    // Keep the active turn's disarmed receipt so a replacement after an ask can settle.
+    const claimedByActiveTurn = wake?.dueAt === 0 && wake.inputId === activeRequestId
+    if (changes.completed === true) {
+      changes.followUp = undefined
+      changes.sessionFollowUp = undefined
+    } else if (plan === null && !claimedByActiveTurn) {
+      changes.sessionFollowUp = undefined
+    }
+  }
+
   isSettled(state: SessionState): boolean {
     const pendingQuestion = this.host.question(state.sessionId)
     const allowed = state.completed === true || !!state.followUp || pendingQuestion

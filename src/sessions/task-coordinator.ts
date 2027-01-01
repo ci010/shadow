@@ -2,7 +2,7 @@ import type { SystemEvent } from '../events/types.ts'
 import type { SessionInput, SessionMessageInput, SessionTurnFact } from './input.ts'
 import { physicalSessionId } from './session-identity.ts'
 import type { SessionParent, SessionState, SessionStore } from './session-store.ts'
-import { transitionTaskLifecycle, type TaskLifecycleAction } from './task-lifecycle.ts'
+import { createTaskLifecycle, transitionTaskLifecycle, type TaskLifecycleAction } from './task-lifecycle.ts'
 import { parseTaskRecord, type TaskRecord } from './task-record.ts'
 
 export interface TaskHost {
@@ -114,6 +114,21 @@ export class TaskCoordinator {
     await this.host.store.saveState(state.sessionId, { ...state, ...patch })
     if (this.host.state(state.sessionId) === state) this.replaceBinding(state.sessionId, state.task, patch.task)
     Object.assign(state, patch)
+  }
+
+  initialize(state: SessionState, ownerId?: string): void {
+    if (state.mode !== 'task' || !ownerId || state.automation || state.statePersistence) return
+    state.task = {
+      ...createTaskLifecycle({ creatorSessionId: ownerId, workerSessionId: state.sessionId }),
+      version: 0, reportedRunIds: [],
+    }
+  }
+
+  /** Admission already holds the session lock and checked for a pending local task. */
+  startRun(state: SessionState): Promise<void> {
+    const task = state.task!
+    const next = transitionTaskLifecycle(task, state.sessionId, { type: 'start_run', runId: crypto.randomUUID() })
+    return this.persist(state, { task: { ...next, version: task.version + 1, reportedRunIds: task.reportedRunIds } })
   }
 
   /** Called at creation, before admission; no Work lifecycle mutations. */

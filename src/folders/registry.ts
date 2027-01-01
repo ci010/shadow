@@ -6,10 +6,8 @@ import { realpathSync, statSync } from 'node:fs'
 import { mkdir, open, readFile, realpath, rename, stat, unlink } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, normalize, parse } from 'node:path'
 import { localFolderWorkdirRef, type WorkdirState, type WorkdirRefV2 } from '../sessions/locality.ts'
-import type { FolderRecord } from './contracts.ts'
+import { FolderError, type FolderRecord, type LayerFSFolderRecord, type RemoteFolderRecord } from './contracts.ts'
 import type { ProjectCatalog } from '../projects/catalog.ts'
-import type { RemoteFolderOwnership } from './remote-ownership.ts'
-import type { LayerFSFolderRecord, RemoteFolderRecord } from './contracts.ts'
 import { isManagedWorkdir, ownsManagedWorkdir } from '../execution/managed-workdir.ts'
 
 // A rename must not mint new resource identities for existing directory grants.
@@ -20,16 +18,7 @@ export function isChatRequestId(value: unknown): value is string {
   return typeof value === 'string' && (CHAT_TOKEN_PATTERN.test(value) || UUID_PATTERN.test(value))
 }
 
-export class FolderError extends Error {
-  constructor(
-    readonly code: string,
-    message: string,
-    readonly status: 400 | 404 | 409 | 500 | 503 = 400,
-  ) {
-    super(message)
-    this.name = 'FolderError'
-  }
-}
+export { FolderError } from './contracts.ts'
 
 export function absoluteDirectoryPath(value: unknown): string {
   if (
@@ -121,13 +110,20 @@ export interface LayerFSFolderService {
   requireAvailable: (folder: LayerFSFolderRecord, signal: AbortSignal) => Promise<void>
 }
 
+/** Host-injected ownership checks. Selection and execution have different readiness barriers. */
+export interface RemoteFolderService {
+  register(ref: WorkdirRefV2, signal: AbortSignal, description?: string): Promise<RemoteFolderRecord>
+  requireExecutionAvailable(folder: RemoteFolderRecord, signal: AbortSignal): Promise<RemoteFolderRecord>
+  requireAvailable(folder: RemoteFolderRecord, signal: AbortSignal): Promise<RemoteFolderRecord>
+}
+
 export class FolderRegistry {
   readonly filePath: string
   #records: FolderRecord[] = []
   #initialization?: Promise<void>
   #ready = false
   #writes: Promise<unknown> = Promise.resolve()
-  #remoteOwnership?: RemoteFolderOwnership
+  #remoteOwnership?: RemoteFolderService
   #layerfs?: LayerFSFolderService
 
   configureLayerFS(service: LayerFSFolderService): void { this.#layerfs = service }
@@ -237,7 +233,7 @@ export class FolderRegistry {
     return this.scope ? this.scope.catalog.reserveDestination(this.scope.projectId, path) : Promise.resolve(() => {})
   }
 
-  configureRemote(ownership: RemoteFolderOwnership): void {
+  configureRemote(ownership: RemoteFolderService): void {
     this.#remoteOwnership = ownership
   }
 

@@ -136,7 +136,9 @@ export function acquireInteractionRead(pool: Pool, base: string, projectId: stri
           destroy(target)
           entries!.delete(key)
         }, 60_000)
-        target.eviction.unref?.()
+        // Browser timers are numeric. A test host may offer a non-blocking handle.
+        const handle: unknown = target.eviction
+        if (handle && typeof handle === 'object' && 'unref' in handle && typeof handle.unref === 'function') handle.unref()
       }
     },
   }

@@ -1,4 +1,7 @@
 import { childTransportError } from './bootstrap/pairing-transport.js'
+import { normalizeLoopbackOrigin } from './control/runtime-endpoint.js'
+
+export { normalizeLoopbackOrigin } from './control/runtime-endpoint.js'
 
 export interface RuntimeAuthorization {
   readonly apiBase: string
@@ -82,26 +85,6 @@ export function installRuntimeRequestAuthorization(
     current = authorization !== null && (authorization.deviceGrant ? normalizePairedEndpoint(authorization.apiBase) === authorization.apiBase : isLoopbackOrigin(authorization.apiBase))
       ? authorization
       : null
-  }
-}
-
-export function normalizeLoopbackOrigin(apiBase: string): string | null {
-  try {
-    const url = new URL(apiBase)
-    if (
-      url.protocol !== 'http:' ||
-      (url.hostname !== '127.0.0.1' && url.hostname !== '[::1]') ||
-      url.username !== '' ||
-      url.password !== '' ||
-      url.pathname !== '/' ||
-      url.search !== '' ||
-      url.hash !== ''
-    ) {
-      return null
-    }
-    return url.origin
-  } catch {
-    return null
   }
 }
 

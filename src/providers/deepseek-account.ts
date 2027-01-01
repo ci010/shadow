@@ -2,7 +2,7 @@ import { measureProviderAttempt, observeResponseMode } from './request-meter.ts'
 import type { ChatMessage, LLMProvider, LLMProviderOptions, LLMResponse } from './provider.ts'
 import { readMessagesStream } from './anthropic-stream.ts'
 import { ProviderHttpError } from './provider.ts'
-import type { ToolDefinition } from '../tools/tool.ts'
+import type { ToolDefinition } from '../tools/tool-definition.ts'
 import { DEEPSEEK_INFERENCE, type DeepSeekAccountAuth } from './deepseek-account-auth.ts'
 
 /** Text/tool Messages subset. Images fail explicitly rather than being silently lost. */

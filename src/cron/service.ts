@@ -2,30 +2,26 @@ import type { WorkflowRuntime } from '../workflows/runtime.ts'
 import { ScheduleExecutionFailure, type Run } from '../workflows/contracts.ts'
 import type { HandlerResult, ScheduleActivityIndex } from './schedule-activity.ts'
 import { canonical } from '../workflows/json.ts'
-import { isReasoningEffort, type ReasoningEffort } from '../agent/llm-config.ts'
+import { isReasoningEffort } from '../agent/llm-config.ts'
 import { intervalRuns, startTimer, timing, validateSchedule, validTimingFields, type ScheduledTimer, type SchedulePreview } from './timing.ts'
 import { WORK_DISPATCH_DEFAULT_KEY, WORK_DISPATCH_ID, workDispatchConfigSchema, type WorkDispatchConfig } from './work-dispatch-contract.ts'
-import { BotWakeSchema, type BotWake } from '../bots/host-contract.ts'
+import { BotWakeSchema } from '../bots/host-contract.ts'
 import { mkdir } from 'node:fs/promises'
 import { writePrivateFile } from '../utils/private-file.ts'
 import { readFileIfExists, workspacePath } from '../utils/paths.ts'
 import { getProjectScope, type ProjectScope } from '../projects/scope.ts'
-import { LEARNING_AUTOMATIONS, isAutomationAttention, type AutomationAttention, type CronContextMode } from './contracts.ts'
-import { parseWorkdirRef, type WorkdirRefV2 } from '../sessions/locality.ts'
+import { LEARNING_AUTOMATIONS, isAutomationAttention } from './contracts.ts'
+import { parseWorkdirRef } from '../sessions/locality.ts'
 import { validateOwnership } from '../projects/ownership.ts'
 import { normalizeInitiativeMetadata, parseInitiativeId } from '../sessions/initiative-metadata.ts'
-import {
-  isCronEventPayload,
-  isCronEventTarget,
-  type CronEventPayload,
-  type CronEventTarget,
-} from './events.ts'
-
+import { isCronEventPayload, isCronEventTarget } from './events.ts'
 import { scheduleDelivery, supportsScheduleAttention } from './delivery.ts'
 import type { WorkRecord } from '../initiatives/work-contract.ts'
 import { dispatchRelevant, WorkDispatchEvents, type WorkDispatchTrigger } from './work-dispatch-events.ts'
 import { REFLECTION_DIARY_ID, WORK_DISPATCH_AUTOMATION } from './defaults.ts'
-import { isResultNotification, type ResultNotification } from './result-notifications.ts'
+import { isResultNotification, type CronJob, type CronJobDef } from './job.ts'
+
+export { cronContextMode, type CronJob, type CronJobDef } from './job.ts'
 
 const workFallbackMigration = 'work-dispatch-event-fallback-v1'
 
@@ -35,47 +31,6 @@ function retired(id: string): boolean {
 }
 
 const JOBS_FILE = '.cron/jobs.json'
-
-export interface CronJobDef {
-  /** Trusted program action, dispatched before any agent/model path. */
-  program?: WorkDispatchConfig
-  /** Host-created binding-scoped Bot wake. Never dispatched as a generic cron event. */
-  botWake?: BotWake
-  /** Host-configured tool/budget ceiling for fresh agent executions. */
-  executionLimits?: { allowedTools: string[]; inferenceRequests: number; toolCalls: number; argumentBytes: number }
-  name?: string
-  session?: CronContextMode
-  agentType?: string
-  source?: 'cron' | 'learning'
-  enabled?: boolean
-  originSessionId?: string
-  ownerProjectId?: string
-  independent?: boolean
-  timeoutMs?: number
-  maxInferenceRequests?: number
-  maxToolCalls?: number
-  notification?: ResultNotification
-  attention?: AutomationAttention
-  folderId?: string
-  initiativeId?: string
-  workspaceRoot?: string
-  workdir?: WorkdirRefV2
-  schedule: string
-  timezone?: string
-  /** ISO origin for elapsed user intervals. Absent on legacy UTC field-step schedules. */
-  intervalAnchor?: string
-  model?: string
-  reasoningEffort?: ReasoningEffort
-  task?: string
-  target?: CronEventTarget
-  event?: CronEventPayload
-  deleteAfterRun?: boolean
-}
-
-export interface CronJob extends CronJobDef {
-  id: string
-  createdAt: string
-}
 
 type ScheduleOutput = Pick<NonNullable<Run['output']>, 'sessionId' | 'execution' | 'notification'>
 
@@ -164,10 +119,6 @@ export function parseStoredCronJobs(store: unknown, projectId?: string): { jobs:
     return job
   })
   return { jobs, initializedDefaults: defaults as string[] }
-}
-
-export function cronContextMode(job: CronJobDef): CronContextMode {
-  return job.session ?? 'existing'
 }
 
 /**

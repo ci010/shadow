@@ -4,8 +4,7 @@ import { executeRemoteWorkdirIdentity, RemoteWorkdirIdentityError } from '../exe
 import { WORKDIR_IDENTITY_OPERATION, type WorkdirIdentityV1 } from '../execution/workdir-identity.ts'
 import type { ProjectCatalog } from '../projects/catalog.ts'
 import { type WorkdirLookup, type WorkdirRefV2, type WorkdirUnavailableReason } from '../sessions/locality.ts'
-import type { RemoteFolderRecord } from './contracts.ts'
-import { FolderError } from './registry.ts'
+import { FolderError, type RemoteFolderRecord } from './contracts.ts'
 
 export interface RemoteFolderOwnershipOptions {
   projectId: string

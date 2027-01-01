@@ -1,67 +1,21 @@
 import { t } from './i18n.ts'
 import type { InstallationContextV1 } from './installation-context.ts'
 import { parseRuntimeFailure, type RuntimeFailure } from './runtime-recovery.ts'
-import type { ChildPairInput, ChildSetupInfo } from '../../desktop/src/bootstrap/child.ts'
+import type { BootstrapCommandResult, ChildPairInput, ChildSetupInfo, EnsureRuntimeResult as HostRuntimeResult } from '../../desktop/src/bootstrap/contract.ts'
+import type { InstallationMode, WizardEvent, WizardState } from '../../desktop/src/wizard/state-machine.ts'
+import type { DesktopWindowControls, NativeDirectorySelection } from '../../desktop/src/ipc-contract.ts'
 import type { DesktopMicroAppsApi } from '../../desktop/src/micro-app-contract.ts'
 import type { DesktopTaskNotificationsApi } from '../../desktop/src/task-notifications-contract.ts'
 
-export type InstallationMode = 'main' | 'child'
+export type { BootstrapCommandResult, DesktopWindowControls, InstallationMode, NativeDirectorySelection, WizardState }
+export type { ChildWizardStep, MainWizardStep } from '../../desktop/src/wizard/state-machine.ts'
+export type { DesktopWindowState } from '../../desktop/src/ipc-contract.ts'
 
-export type MainWizardStep =
-	| 'choose-role'
-	| 'choose-data-directory'
-	| 'initialize-main'
-	| 'configure-provider'
-	| 'launch-main'
-	| 'complete'
-
-export type ChildWizardStep =
-	| 'choose-role'
-	| 'enter-pairing-offer'
-	| 're-pair-child'
-	| 'verify-fingerprint'
-	| 'name-device'
-	| 'choose-capabilities'
-	| 'launch-child'
-	| 'complete'
-
-export type WizardState =
-	| { readonly version: 1; readonly revision: number; readonly mode: null; readonly step: 'choose-role' }
-	| { readonly version: 1; readonly revision: number; readonly mode: 'main'; readonly step: MainWizardStep; readonly localExecutor?: boolean }
-	| { readonly version: 1; readonly revision: number; readonly mode: 'child'; readonly step: ChildWizardStep }
-
-export type RendererWizardEvent =
-	| { readonly type: 'select-role'; readonly mode: InstallationMode; readonly localExecutor?: boolean }
-	| { readonly type: 'provider-configured' }
-
-export type BootstrapCommandResult =
-	| { readonly ok: true; readonly state: WizardState }
-	| {
-		readonly ok: false
-		readonly code: 'invalid-state' | 'invalid-selection' | 'write-failed' | 'launch-failed'
-		readonly state: WizardState
-	}
-
-export interface NativeDirectorySelection {
-	readonly selectionId: string
-	readonly displayName: string
-	readonly displayPath?: string
-}
-
-export interface DesktopWindowState {
-	readonly maximized: boolean
-}
-
-export interface DesktopWindowControls {
-	getState(): Promise<DesktopWindowState>
-	minimize(): Promise<void>
-	toggleMaximize(): Promise<DesktopWindowState>
-	close(): Promise<void>
-	onStateChanged(listener: (state: DesktopWindowState) => void): () => void
-}
+// The renderer may request only these two transitions. Main still validates every command.
+export type RendererWizardEvent = Extract<WizardEvent, { type: 'select-role' | 'provider-configured' }>
 
 export interface ShadowDesktopApi {
-	readonly presence?: import('../../desktop/src/presence.ts').DesktopPresenceApi
+	readonly presence?: import('../../desktop/src/presence-contract.ts').DesktopPresenceApi
 	readonly fileExplorer?: import('../../desktop/src/file-explorer-contract.ts').DesktopFileExplorerApi
 	readonly taskNotifications?: DesktopTaskNotificationsApi
 	readonly clipboardFiles?: {
@@ -104,13 +58,10 @@ export interface ShadowDesktopApi {
 	openExternal?(url: string): Promise<void>
 }
 
+// Web and mobile may also supply a client context; the desktop failure shape is common.
 export type EnsureRuntimeResult =
 	| { readonly ok: true; readonly context: InstallationContextV1 }
-	| {
-		readonly ok: false
-		readonly code: 'invalid-state' | 'profile-missing' | 'runtime-unavailable'
-		readonly failure?: RuntimeFailure
-	}
+	| Extract<HostRuntimeResult, { ok: false }>
 
 export type RendererBootstrapOutcome =
 	| { readonly view: 'app'; readonly context: InstallationContextV1 }

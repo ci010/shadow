@@ -2,7 +2,7 @@ import { addTokenUsage, parseTokenUsage } from '../sessions/usage.ts'
 import { estimateUsageCost } from './cost.ts'
 import { nativeMediaRoute, type NativeMedia } from './native-media.ts'
 import { ResponsesMedia } from './responses-media.ts'
-import { runNativeTools, type NativeBatch, type NativeDispatch } from '../agent/native-tools.ts'
+import { runNativeTools, type NativeBatch } from '../agent/native-tools.ts'
 import { NativeToolTrace } from './native-tool-trace.ts'
 import { observeResponseMode } from './request-meter.ts'
 import { emitDelta } from './streaming.ts'
@@ -10,7 +10,7 @@ import { httpFailure, safeProviderCode } from './http-failure.ts'
 import { prepareRequestBody } from './request-body.ts'
 import { withProviderRetry, providerRetryScope } from './retry.ts'
 import type { ReasoningEffort, ThinkingConfig } from '../agent/llm-config.ts'
-import type { ToolDefinition } from '../tools/tool.ts'
+import type { ToolDefinition } from '../tools/tool-definition.ts'
 import { spanAttributes } from '../otel/tracing.ts'
 import {
   ProviderHttpError,
@@ -18,6 +18,7 @@ import {
   TokenLimitExceededError,
   type ChatMessage,
   type LLMResponse,
+  type NativeDispatch,
   type ResponsesOutputAnnotation,
   type ResponsesOutputItem,
   type ResponsesProviderState,

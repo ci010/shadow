@@ -76,6 +76,53 @@ exits nonzero with the offending paths. This does not replace `pnpm typecheck`.
   references to the implementation elsewhere are counted separately from
   runtime imports; narrow them as each consumer moves to a contract.
 
+The [graph report](development.md#backend-dependency-metrics) uses those same
+pairs. A source-only cycle is not an executable cycle. Prefer removing real
+knowledge of an implementation over introducing a forwarding layer:
+
+- Provider adapters consume [tool definitions](../src/tools/tool-definition.ts),
+  not the tool execution context. [Response provenance](../src/sessions/response-context-contract.ts)
+  is data, not authorization or a provider wire field. The `call` adapter only
+  needs `execute`; the host still installs the same delegated executor.
+- Session state uses the stored team record, pinned prompt data and shell
+  selection types without depending on their runtime implementations. The
+  [prompt contract](../src/agent/context/prompt-contract.ts) is shared by both
+  assembly versions. Draft validation and rendering still run in their owners.
+- [Cron jobs](../src/cron/job.ts) describe settings and pure shape checks.
+  Dispatch enters the host scheduling port; the service owns timers. Learning
+  reads evidence through session ports, and host-only progress ceilings retain
+  a private symbol that editable job data cannot supply.
+- Derived workspace receipts belong to the execution protocol. The folder
+  registry delegates remote checks to the configured ownership service, never
+  treating a remote display path as a local path.
+
+### Shared TypeScript and build targets
+
+A shared interface is not a dependency violation. Keep the data and its pure
+validation together, and import that module directly. An `import type` from a
+service still brings its dependencies into the consuming TypeScript program,
+even when the emitted bundle contains no such import. Old host paths may
+re-export contracts for existing callers, but are not renderer entrypoints.
+
+- Vue reads [learning status](../src/agent/learning/contracts.ts),
+  [search settings](../src/config/web-search-contract.ts),
+  [node inventory](../src/cluster/node-inventory-contract.ts),
+  [message data](../src/providers/message-contract.ts) and
+  [session recovery](../src/sessions/recovery-contract.ts) without loading
+  service, transport or storage implementations into its compiler.
+- Workdir advertisements describe capabilities, not authorization. Hosting,
+  device access, execution admission, pairing validation and OS presence
+  collection remain host responsibilities.
+- The shell and renderer share [bootstrap data](../desktop/src/bootstrap/contract.ts),
+  [presence](../desktop/src/presence-contract.ts) and the IPC declarations.
+  The renderer exposes only its permitted wizard requests and still accounts
+  for older hosts where optional APIs are absent. Main enforces transitions.
+- Vite's proxy shares the pure endpoint and route parsers. Node test helpers
+  live under `app/testing/`, outside the renderer's build roots.
+
+Run [the build boundary check](development.md#build-target-boundaries) as well
+as the backend graph audit; they measure different things.
+
 ### Session state ownership
 
 `SessionManager` is the public entry for delivery and session lifecycle. It owns
@@ -90,6 +137,20 @@ manager, even for types; the dependency check enforces this direction.
 | [FollowUpScheduler](../src/sessions/follow-up-scheduler.ts) | Timer, in-flight drain, queued wake identities, claim and cancellation | A real message supersedes an unclaimed wake under the same state lock. The claim is saved before inference. |
 | [WorkInboxCoordinator](../src/sessions/work-inbox-coordinator.ts) | Automatic kickoff retry, stamp reconciliation and notification acknowledgements | Revalidates assignment and isolation. Work storage owns durable facts; admission still enters the manager. |
 | [TaskCoordinator](../src/sessions/task-coordinator.ts) | Task reports, review decisions, retry and in-flight report deduplication | Routes independent reviewer receipts through the live workflow binding, not a manual reviewer grant. Team lifecycle stays with `TeamDelegations`. |
+
+`LiveSessionLinks` maintains ordered candidate IDs for execution keys, delegation
+owners and durable team membership. Rebuild before startup finalization and
+again if legacy mode migration changes ownership. Change links through the live
+registry after persistence, not by mutating identity fields in place. A lookup
+rechecks the current row. Duplicate keys retain first-match order; an archive
+lookup on a live miss still prevents replay. Detail traversal reads each
+parent's children as it visits them, not a transactional subtree snapshot.
+Whole inventory, deletion safety and shared-history checks can still scan rows.
+
+The manager owns *when* an input may start a task. `TaskCoordinator` constructs
+and transitions the task record, publishing a new run only after saving it.
+`FollowUpScheduler` stages plan and wake-receipt changes in the same write as
+other self metadata. Omitting a plan and explicitly cancelling it differ.
 
 Report recovery builds a reviewer-to-worker index from one live snapshot before
 reading receipts. Persisted workflow changes update the index; a hit is checked

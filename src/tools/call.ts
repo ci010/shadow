@@ -1,6 +1,5 @@
 import { isNativeCallInvocation } from '../sessions/execution-mode.ts'
 import type { ExecutionContext } from './context.ts'
-import type { SubagentTool } from './subagent.ts'
 import type { Tool, ToolParameters } from './tool.ts'
 
 /** Separate native entry point; admission and the child lifecycle stay shared. */
@@ -20,7 +19,7 @@ export class CallTool implements Tool {
     additionalProperties: false,
   }
 
-  constructor(private readonly delegation: SubagentTool) {}
+  constructor(private readonly delegation: Pick<Tool, 'execute'>) {}
 
   async execute(args: Record<string, unknown>, context: ExecutionContext): Promise<string> {
     if (!isNativeCallInvocation(context)) return 'Error: calls require native call invocation.'

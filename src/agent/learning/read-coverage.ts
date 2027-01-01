@@ -2,10 +2,14 @@ import { formatSessionMessage, historyCoordinates, shortPhysicalReference } from
 import type { ChatMessage } from '../../providers/provider.ts'
 import type { SessionState } from '../../sessions/session-store.ts'
 import { physicalSessionId } from '../../sessions/session-identity.ts'
-import type { SessionManager } from '../../sessions/session-manager.ts'
+import type { SessionReader } from '../../sessions/ports.ts'
 import { resultCalls, unknownCoordinate } from '../../vfs/session-coordinate.ts'
 import type { LearningBatch } from './ledger.ts'
 import { isLearningSourceEligible } from './source-eligibility.ts'
+
+export type EvidenceSessions = Pick<SessionReader, 'getHistory' | 'getSessionState' | 'isManagedConversation'> & {
+  listHistoryStates(): Promise<SessionState[]>
+}
 
 type CallTarget = { path: string; alternate: string; lines: string[] }
 type ViewHeader = { number: number; line: number; header: string }
@@ -29,7 +33,7 @@ function matchesView(messages: ChatMessage[], physical: string, headers: ViewHea
 
 /** Resolve all aliases in one inventory pass. Load at most one segment at a
  * time, once per physical ID. Never infer a call from a neighboring event. */
-async function rejectedCallTargets(entries: Observation[], batch: LearningBatch, sessions: SessionManager,
+async function rejectedCallTargets(entries: Observation[], batch: LearningBatch, sessions: EvidenceSessions,
   projectId: string, signal: AbortSignal, viewed: Map<string, ViewHeader[]>) {
   const targets = new Map<Observation, CallTarget>()
   if (!entries.length || batch.pipeline === 'soulReflector') return targets
@@ -123,7 +127,7 @@ export class ReadCoverage {
     if (failed) this.fail(rejectedHistoryReference(path, text, refs), args, text)
     else this.success(path, args, text)
   }
-  async auditCoordinates(batch: LearningBatch, sessions: SessionManager, projectId: string, signal: AbortSignal) {
+  async auditCoordinates(batch: LearningBatch, sessions: EvidenceSessions, projectId: string, signal: AbortSignal) {
     // Replay only post-rejection call details, in order. A later physical
     // view can confirm scope, but prior reads cannot heal a new failure.
     const checked = await rejectedCallTargets(this.coordinates.filter(e => e.rejected), batch, sessions, projectId, signal, this.views)

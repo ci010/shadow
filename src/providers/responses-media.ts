@@ -1,8 +1,7 @@
 import { mediaLimits, type MediaReply, type MediaRequest, type NativeMedia } from './native-media.ts'
 import type { NativeToolTrace } from './native-tool-trace.ts'
-import type { NativeOperation } from '../agent/native-tools.ts'
 import { callId, deferred, isItem, videoCall, videoHistory, type Item } from './video-history.ts'
-import type { ChatMessage } from './provider.ts'
+import type { ChatMessage, NativeOperation } from './provider.ts'
 
 function check(ok: unknown): asserts ok {
   if (!ok) throw new Error('Invalid or oversized Responses media request or result')

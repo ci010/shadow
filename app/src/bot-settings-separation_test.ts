@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { mountBotUi, settleBotUi } from './bot-ui-test-helpers.ts'
+import { mountBotUi, settleBotUi } from '../testing/bot-ui-test-helpers.ts'
 
 const props = { apiBase: 'http://localhost/projects/p', projectId: 'p', active: true, available: true }
 const bot = { id: 'qq-service', projectId: 'p', platform: 'qq', displayName: 'Shared QQ', label: 'QQ', enabled: false, configured: true, state: 'disabled', config: { appId: 'saved-app-id' }, secrets: { secret: true } }

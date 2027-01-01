@@ -1,5 +1,5 @@
 import { readSafe } from '../../knowledge/service.ts'
-import { progressLimits } from '../../tools/registry.ts'
+import { progressLimits } from '../context/execution-budget.ts'
 import { MaintenanceFenceError, MaintenanceGate } from './maintenance-gate.ts'
 import { correctionRequest, type CorrectionRequest } from './recovery.ts'
 import { ReflectionScan } from './reflection-scan.ts'
@@ -8,17 +8,17 @@ import { projectStoragePath } from '../../utils/data-paths.ts'
 import { readFile } from 'node:fs/promises'
 import { isAbsolute, relative } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import type { SessionManager } from '../../sessions/session-manager.ts'
+import type { ScheduledSessions, SessionReader, SessionResults } from '../../sessions/ports.ts'
 import { physicalSessionId } from '../../sessions/session-identity.ts'
 import { LEARNING_AUTOMATIONS } from '../../cron/contracts.ts'
 import { CronDispatcher } from '../../cron/dispatch.ts'
-import type { CronJob } from '../../cron/service.ts'
+import type { CronJob } from '../../cron/job.ts'
 import { dreamInventory, hasDreamNotes, type LearningLog, fingerprint, LearningLedger, type LearningBatch, type LearningSource, type Pipeline } from './ledger.ts'
 import type { SkillsManager } from '../../skills/loader.ts'
 import { SkillEditStore } from '../../skills/edit-store.ts'
 import type { ChatMessage } from '../../providers/provider.ts'
 
-import { ReadCoverage } from './read-coverage.ts'
+import { ReadCoverage, type EvidenceSessions } from './read-coverage.ts'
 import { retentionScope } from './retention-scope.ts'
 import { encapsulationEvidence, encapsulationInputs } from './inputs.ts'
 import { isLearningSourceEligible, isLearningSourceReady, learningSourceFingerprint } from './source-eligibility.ts'
@@ -152,6 +152,13 @@ export function learningTask(batch: LearningBatch, ranges: Map<string, { offset:
   return lines.join('\n')
 }
 
+type LearningSessions = ScheduledSessions & SessionResults & EvidenceSessions & Pick<SessionReader, 'getFileChanges'> & {
+  readonly workspace: string
+  listSessions(): { sessionId: string; segmentIndex: number }[]
+  isSessionBusy(id: string): boolean
+  learningLogStamp?(id: string, segment: number): Promise<string | undefined>
+}
+
 /** Acknowledgement is a verified learning receipt, never mere session admission/completion. */
 export class LearningRuntime {
   /** Owning Project only. No IDs: unconsumed Notes (including reservations).
@@ -178,7 +185,7 @@ export class LearningRuntime {
   mediaCoverage(sessionId: string) {
     if (this.mediaReads && this.mediaReads.sessionId === sessionId) return this.mediaReads.evidence.coverage()
   }
-  constructor(readonly sessions: SessionManager, readonly projectId: string, readonly skills?: SkillsManager) {
+  constructor(readonly sessions: LearningSessions, readonly projectId: string, readonly skills?: SkillsManager) {
     this.ledger = new LearningLedger(sessions.workspace, projectId)
     if (skills) this.skillStore = new SkillEditStore(sessions.workspace, skills)
   }

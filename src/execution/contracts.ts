@@ -1,5 +1,8 @@
 import { CHILD_MCP_OPERATION, childMcpArgsSchema } from '../mcp/child-contract.ts'
-import { isExecutionIdentifier, NODE_OPERATIONS, IMPLEMENTED_OPERATIONS } from './workdir-contracts.ts'
+import { isExecutionIdentifier, NODE_OPERATIONS, IMPLEMENTED_OPERATIONS } from './workdir-advertisement.ts'
+import type { ValidationResult } from './workdir-advertisement.ts'
+
+export type { ValidationResult } from './workdir-advertisement.ts'
 
 export interface ExecutionRequestV2 {
   version: 2
@@ -113,10 +116,6 @@ export interface CancelReceiptV1 {
   timestamp: string
   status: JobStatusV1 | null
 }
-
-export type ValidationResult<T> =
-  | { success: true; value: T }
-  | { success: false; errors: string[] }
 
 const JOB_STATES = new Set<JobStateV1>([
   'accepted',

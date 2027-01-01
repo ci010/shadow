@@ -100,6 +100,60 @@ Two more local benchmarks use disposable, synthetic disk-backed fixtures:
 
 Compare runs on the same machine and Node version. Timing is not a CI threshold.
 
+### Backend dependency metrics
+
+```sh
+pnpm architecture:metrics
+pnpm architecture:metrics --hotspots
+pnpm architecture:metrics --without src/tools/context.ts:src/tools/registry.ts
+```
+
+The JSON report uses the same backend build roots and import detection as
+`pnpm check:architecture`. `source` includes types, `runtime` uses emitted JS.
+Only internal ordered file pairs count. `--without` simulates removing one
+existing pair in each graph where it occurs; it never edits code, and does not
+model replacement edges. `--hotspots` ranks the top ten cuts that reduce the
+largest **source** strongly connected component (SCC), after any simulated cut.
+`runtimeEdge` marks edges also present in JS. Tied largest components or no
+single-edge improvement give an empty ranking, not proof of optimality.
+
+- `reachablePairs` excludes self pairs. `pc` divides that count by `N*(N-1)`;
+  it describes potential reachability, not actual change frequency or latency.
+- `directedQ` compares the fraction of within-directory edges with the sum of
+  each directory's incoming and outgoing degree shares multiplied together.
+  The partition is fixed at the first directory under `src/`, or `(root)`.
+- `byDirectory` reports both boundary directions. Conductance uses the boundary
+  divided by the smaller side's total degree. Self loops contribute two to
+  degree and one internal edge. Zero denominators are reported as zero.
+
+Use the same scope on both revisions. Look at absolute counts and unchanged
+endpoints as well as percentages when files move. A lower score alone does not
+justify changing authorization, replay behavior or lifecycle ownership.
+
+### Build target boundaries
+
+```sh
+pnpm check:boundaries
+pnpm check:boundaries --files
+```
+
+This checks the actual `vue-tsc` and desktop `tsc` file inventories, not a
+search for `import` statements. Counts under `renderer` and `desktop` are
+compiler inputs, **not** emitted chunks. Vite's direct shared configuration
+imports are reported separately as `buildInputs`. `--files` also prints the
+combined shared source list, useful when checking a standalone build.
+
+The check rejects Node/Electron declarations in Vue, desktop dependencies on
+`app/src`, and shared modules that fail a separate strict browser compilation
+without ambient packages. Relative imports are followed, including types.
+External imports in shared code currently allow only `zod` and `diff`; review
+browser compatibility before extending the list. This does not sandbox dynamic
+code, audit third-party package internals or trace every build plugin. Also run
+`pnpm typecheck`, `pnpm build:app` and the relevant behavior tests. Do not
+resolve host type leakage by adding Node globals to the renderer.
+
+### Local development restart
+
 Local admin sessions can request either tray action through an on-demand dynamic tool:
 
 - Prefer `invoke_tool({ name: 'development_restart', args: { target: 'backend' } })`

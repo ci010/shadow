@@ -1,8 +1,6 @@
 import type { WizardEvent, WizardState } from './wizard/state-machine.js'
-import type { BootstrapCommandResult } from './bootstrap/coordinator.js'
-import type { EnsureRuntimeResult } from './bootstrap/coordinator.js'
+import type { BootstrapCommandResult, EnsureRuntimeResult, ChildPairInput, ChildSetupInfo } from './bootstrap/contract.js'
 import type { DesktopMediaCaptureApi } from './media-capture-contract.js'
-import type { ChildPairInput, ChildSetupInfo } from './bootstrap/child.js'
 import type { DesktopMicroAppsApi } from './micro-app-contract.js'
 import type { DesktopClipboardFilesApi } from './clipboard-files-contract.js'
 import type { DesktopTaskNotificationsApi } from './task-notifications-contract.js'
@@ -64,7 +62,7 @@ export interface DesktopWindowControls {
 }
 
 export interface ShadowDesktopApi {
-  readonly presence: import('./presence.js').DesktopPresenceApi
+  readonly presence: import('./presence-contract.js').DesktopPresenceApi
   readonly fileExplorer: DesktopFileExplorerApi
   readonly taskNotifications: DesktopTaskNotificationsApi
   readonly clipboardFiles: DesktopClipboardFilesApi

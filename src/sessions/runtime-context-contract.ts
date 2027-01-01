@@ -1,4 +1,4 @@
-import type { ChatMessage } from '../providers/provider.ts'
+import type { ChatMessage } from '../providers/message-contract.ts'
 
 /** Recognize only a host event envelope, never event-looking text in a user's payload. */
 export function isRuntimeContextEvent(message: ChatMessage): boolean {

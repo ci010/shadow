@@ -14,11 +14,7 @@ export function cronAttention(state: SessionState) {
 
 export const PUBLICATION_ACCEPTED = 'Final result accepted.'
 
-export interface ExecutionReport {
-  content: string
-  success: boolean
-  attention?: boolean
-}
+export type { ExecutionReport } from './context.ts'
 
 /** An accepted negative result, not a provider or transport failure. */
 export class ReportFailure extends Error {

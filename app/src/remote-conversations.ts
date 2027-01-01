@@ -4,7 +4,7 @@ import { workdirAvailability, workdirSupportsOperations, type NodeInventoryEntry
 import { isRecord } from './folders-sidebar.ts'
 import { apiUrl } from './api-url.ts'
 import { createChatToken } from '../../src/shared/chat-id.ts'
-import { isExecutionIdentifier } from '../../src/execution/workdir-contracts.ts'
+import { isExecutionIdentifier } from '../../src/execution/workdir-advertisement.ts'
 import { workdirUnavailableMessage } from './workdir-request-error.ts'
 import type { FolderRecord, FoldersClient } from './folders-client.ts'
 

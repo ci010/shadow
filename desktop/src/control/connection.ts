@@ -1,8 +1,10 @@
 import { spawn } from 'node:child_process'
 import { lstat, open } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
-import { normalizeLoopbackOrigin } from '../runtime-authorization.js'
+import { requireLoopbackOrigin } from './runtime-endpoint.js'
 import { parseServiceConnectionDescriptor } from '../service/connection.js'
+
+export { requireLoopbackOrigin } from './runtime-endpoint.js'
 
 export const CONNECTION_MAX_BYTES = 16_384
 export const CONNECTION_LEASE_MS = 5 * 60_000
@@ -24,15 +26,6 @@ export function requireLocalPath(value: unknown): string {
     throw new Error('An absolute local file path is required')
   }
   return value
-}
-
-export function requireLoopbackOrigin(value: unknown): string {
-  if (typeof value !== 'string' || value.length > 256) throw new Error('A loopback HTTP origin is required')
-  const origin = normalizeLoopbackOrigin(value)
-  if (origin === null || (value !== origin && value !== `${origin}/`)) {
-    throw new Error('A canonical loopback HTTP origin is required')
-  }
-  return origin
 }
 
 export function parseConnectionDescriptor(value: unknown, now = Date.now()): DesktopConnectionDescriptor | ReturnType<typeof parseServiceConnectionDescriptor> {

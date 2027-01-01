@@ -52,12 +52,11 @@ import { physicalSessionId } from './session-identity.ts'
 import { readSessionFileChange } from './file-changes.ts'
 import { groupTools } from '../utils/tools-group.ts'
 import { errDetail, errMsg } from '../utils/truncate.ts'
-import type { SessionStore } from './session-manager.ts'
 import {
   resolveSessionLocations,
   type WorkdirLookup,
 } from './locality.ts'
-import { FINAL_REPLY_LIMIT, type SessionState, type StoredMessage } from './session-store.ts'
+import { FINAL_REPLY_LIMIT, type SessionState, type SessionStore, type StoredMessage } from './session-store.ts'
 import type { Executor } from '../execution/executor.ts'
 import type { ToolBridgeFactory } from '../script-runtime/bridge.ts'
 import { ReadTool } from '../tools/read.ts'

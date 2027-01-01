@@ -1,4 +1,6 @@
-import type { ExecutionContext } from '../tools/context.ts'
+import type { MessageContext } from '../bus/events.ts'
+import type { MemoryAccess } from '../memory/contracts.ts'
+import type { ExecutionMode } from './execution-mode.ts'
 import type { SessionState } from './session-store.ts'
 
 /** Legacy durable sessions omit mode; execution itself treats that as session. */
@@ -7,7 +9,13 @@ export function isOwnerSession(state: SessionState | null | undefined, projectId
     !state.parentSessionId && !state.parent && !state.automation && !state.statePersistence && state.sessionId.startsWith('web:')
 }
 
-type OwnerContext = Pick<ExecutionContext, 'sessionId' | 'channel' | 'inputSource' | 'admin' | 'isGroup' | 'channelAddress'> & Partial<Pick<ExecutionContext, 'tools' | 'memoryAccess'>>
+/** Only host-supplied turn facts are consulted here. The policy never invokes a tool. */
+interface OwnerContext extends Pick<MessageContext, 'channel' | 'admin' | 'isGroup' | 'channelAddress'> {
+  sessionId: string
+  inputSource?: 'user' | 'session' | 'event'
+  tools?: { readonly executionMode: ExecutionMode | undefined }
+  memoryAccess?: MemoryAccess
+}
 
 function isPrivateWebSession(context: OwnerContext): boolean {
   return context.sessionId.startsWith('web:') && context.channel === 'web' &&

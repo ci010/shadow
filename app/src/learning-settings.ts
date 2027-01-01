@@ -1,5 +1,5 @@
 import { t } from './i18n.ts'
-import type { LearningPipelineStatus, LearningStatus } from '../../src/agent/learning/service.ts'
+import type { LearningPipelineStatus, LearningStatus } from '../../src/agent/learning/contracts.ts'
 import { projectJson } from './projects.ts'
 import { isRecord } from './folders-sidebar.ts'
 

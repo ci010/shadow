@@ -1,45 +1,15 @@
 import { resolveDeepSeekSearch, type SearchProviders } from './deepseek-search.ts'
-import { z } from 'zod'
+import {
+  WEB_SEARCH_FIELDS, WEB_SEARCH_KEY_PROVIDERS, WEB_SEARCH_KEYS,
+  type WebSearchConfig, type WebSearchProvider, type WebSearchStatus,
+} from './web-search-contract.ts'
 
-export const WEB_SEARCH_KEY_PROVIDERS = ['firecrawl', 'brave', 'exa', 'tavily'] as const
-export const WEB_SEARCH_PROVIDERS = [...WEB_SEARCH_KEY_PROVIDERS, 'deepseek'] as const
-export type WebSearchProvider = typeof WEB_SEARCH_PROVIDERS[number]
-export const WebSearchSelectionSchema = z.enum(['auto', ...WEB_SEARCH_PROVIDERS])
-export type WebSearchSelection = z.infer<typeof WebSearchSelectionSchema>
-export const WEB_SEARCH_KEY_FIELDS = ['firecrawlApiKey', 'braveApiKey', 'exaApiKey', 'tavilyApiKey'] as const
-export const WEB_SEARCH_FIELDS = ['webSearchProvider', ...WEB_SEARCH_KEY_FIELDS] as const
-export const WEB_SEARCH_KEYS = {
-  firecrawl: 'firecrawlApiKey', brave: 'braveApiKey', exa: 'exaApiKey', tavily: 'tavilyApiKey',
-} as const
-
-export type WebSearchConfig = {
-  webSearchProvider?: WebSearchSelection
-} & Partial<Record<typeof WEB_SEARCH_KEY_FIELDS[number], string>>
+export * from './web-search-contract.ts'
 
 export function resolveWebSearchProvider(config: WebSearchConfig, providers: SearchProviders = {}): WebSearchProvider {
   if (config.webSearchProvider && config.webSearchProvider !== 'auto') return config.webSearchProvider
   return WEB_SEARCH_KEY_PROVIDERS.find(provider => !!config[WEB_SEARCH_KEYS[provider]]?.trim())
     ?? (resolveDeepSeekSearch(providers) ? 'deepseek' : 'firecrawl')
-}
-
-const apiKey = z.string().trim().min(1).max(4096)
-export const WebSearchPatchSchema = z.object({
-  provider: WebSearchSelectionSchema.optional(),
-  apiKeys: z.object({
-    firecrawl: apiKey.nullable().optional(),
-    brave: apiKey.nullable().optional(),
-    exa: apiKey.nullable().optional(),
-    tavily: apiKey.nullable().optional(),
-  }).strict().optional(),
-}).strict()
-export type WebSearchPatch = z.infer<typeof WebSearchPatchSchema>
-
-export interface WebSearchStatus {
-  provider: WebSearchSelection
-  effectiveProvider: WebSearchProvider
-  ready: boolean
-  keys: Record<typeof WEB_SEARCH_KEY_PROVIDERS[number], boolean>
-  deepseek: { ready: boolean; providerId?: string }
 }
 
 export function webSearchStatus(config: WebSearchConfig, providers: SearchProviders = {}): WebSearchStatus {

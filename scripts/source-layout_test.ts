@@ -47,6 +47,9 @@ test('forbidden imports report both ends of the offending edge', () => {
     ['src/bots/input.ts', new Set(['src/runtime/main/host.ts'])],
     ['src/sessions/session-history.ts', new Set(['src/sessions/session-manager.ts'])],
     ['src/sessions/task-coordinator.ts', new Set(['src/sessions/session-manager.ts'])],
+    ['src/tools/call.ts', new Set(['src/tools/subagent.ts'])],
+    ['src/providers/provider.ts', new Set(['src/tools/tool.ts', 'src/agent/native-tools.ts', 'src/sessions/response-context.ts'])],
+    ['src/sessions/session-store.ts', new Set(['src/sessions/team.ts', 'src/sessions/fresh-automation-state.ts', 'src/tools/shell.ts', 'src/agent/context/sub-override.ts'])],
   ])
   const runtime = new Map([
     ['src/sessions/ports.ts', new Set(['src/tools/tool.ts'])],

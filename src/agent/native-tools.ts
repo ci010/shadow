@@ -1,18 +1,12 @@
-import type { ChatMessage, LLMResponse, ToolCall } from '../providers/provider.ts'
+import type { LLMResponse, NativeDispatch, NativeOperation } from '../providers/provider.ts'
 
-/** A handler is a one-shot capability, not a name registered for function calls.
- * The provider keeps ownership of opaque wire IDs, order and serialization. */
-export interface NativeOperation {
-  call: ToolCall
-  round?: NonNullable<ChatMessage['video_round']>
-  execute(): Promise<{ summary: Record<string, unknown>, output?: unknown }>
-}
+export type { NativeDispatch, NativeOperation } from '../providers/provider.ts'
+
 export interface NativeBatch {
   operations: NativeOperation[]
   reserve?: () => void
   resume(): Promise<NativeBatch | LLMResponse>
 }
-export type NativeDispatch = (operation: NativeOperation) => Promise<void>
 
 /** Preserve a single usage/abort/transport scope across client-tool continuations.
  * Low-level adapter users without a session run the same bound handlers headlessly. */

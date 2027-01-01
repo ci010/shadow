@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import test, { type TestContext } from 'node:test'
 import { shallowRef, type Ref } from 'vue'
 import { privateCredentialTransport } from './credential-requests.ts'
-import { mountBotUi, settleBotUi } from './bot-ui-test-helpers.ts'
+import { mountBotUi, settleBotUi } from '../testing/bot-ui-test-helpers.ts'
 import type { ConversationStartState } from './conversation-start-context.ts'
 import type { LiveObserver } from './live-client.ts'
 

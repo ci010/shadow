@@ -1,17 +1,64 @@
+import type { AutomationBudget, TrustedExecutionLimits } from '../agent/context/execution-budget.ts'
+import type { AutomationSessionRef } from '../cron/contracts.ts'
+import type { ExecutionMode } from './execution-mode.ts'
 import type { LlmRuntimeConfig } from '../agent/llm-config.ts'
 import type { ChatMessage } from '../providers/provider.ts'
 import type { RateLimitWait } from '../providers/retry.ts'
 import type { ConversationLogRead } from './conversation-log.ts'
 import type { FileChangesPage } from './file-change-contract.ts'
-import type { DeliveryReceipt, SessionInput } from './input.ts'
+import type { DeliveryReceipt, SessionInput, SessionTurnFact } from './input.ts'
 import type { InputRequest } from './input-request.ts'
-import type { SessionRecovery, SessionState } from './session-store.ts'
+import type { SessionConfig, SessionRecovery, SessionState } from './session-store.ts'
 
 /** In-process contracts. Consumers select only their operations; no live session
  * instance, persistence handle or concrete manager is required by these types. */
 export interface SessionDelivery {
   /** Acceptance is mailbox admission, not turn completion. */
   deliver(sessionId: string, input: SessionInput, llm?: LlmRuntimeConfig): Promise<DeliveryReceipt>
+}
+
+export interface StartSessionOptions {
+  statePersistence?: SessionState['statePersistence']
+  automation?: AutomationSessionRef
+  locality?: Pick<SessionState, 'workspaceRoot' | 'workdir' | 'folderId' | 'initiativeId'>
+  mode?: ExecutionMode
+  waitForCompletion?: boolean
+  onAccepted?: (sessionId: string) => void
+  signal?: AbortSignal
+  /** Agent type name (e.g. 'reflector', 'general'). Required. */
+  agentType: string
+  /** The task/message content to send to the session. */
+  task: string
+  /** Channel name. Defaults to 'heartbeat'. */
+  channel?: string
+  /** Chat ID. Auto-generated if omitted. */
+  chatId?: string
+  /** Model override for this session. */
+  model?: string
+  /** Trusted caller inference override, set before first admission. */
+  reasoningEffort?: SessionConfig['reasoningEffort']
+  /** Trusted internal caller output ceiling; persisted with this execution, not a provider retry. */
+  maxTokens?: number
+  /** Trusted one-shot policy; only host-dispatched Project reflection may omit aggregate ceilings. */
+  executionLimits?: TrustedExecutionLimits
+  /** Additional ceilings only; never changes role or trusted tool permissions. */
+  automationBudget?: AutomationBudget
+  /** Host-only admission grant; never persisted or inherited by children. */
+  automationWorkRead?: boolean
+  /** Additional context appended to the task. */
+  context?: string
+}
+
+/** Host-only dispatch. Existing-session admission and fresh-run archival remain separate operations. */
+export interface ScheduledSessions extends Pick<SessionReader, 'getSessionState'> {
+  readonly projectId?: string
+  assertCanScheduleSession(sourceId: string, targetId: string): void
+  startSession(options: StartSessionOptions): Promise<string | null>
+  finalizeAutomation(sessionId: string, failure?: 'timeout'): Promise<boolean>
+}
+
+export interface SessionResults {
+  getExecutionResult(sessionId: string): Promise<SessionTurnFact | undefined>
 }
 
 export interface HistoryQuery {

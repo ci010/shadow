@@ -3,7 +3,10 @@ import { createHash, randomUUID } from 'node:crypto'
 import { constants, lstatSync, realpathSync } from 'node:fs'
 import { link, mkdir, open, unlink } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { snapshotBehaviorFragments, type BehaviorFragments } from './behavior-markdown.ts'
+import { snapshotBehaviorFragments } from './behavior-markdown.ts'
+import type { AgentPromptDraft, BehaviorFragments } from './prompt-contract.ts'
+
+export type { AgentPromptDraft } from './prompt-contract.ts'
 
 const limit = 16 * 1024
 const snapshotLimit = 128 * 1024
@@ -84,9 +87,6 @@ export class SubOverrideStore {
 export function agentDraftScope(agent: AgentTypeDefinition) {
   return [agent.source, agent.name, agent.runtimeOrigin?.kind, agent.runtimeOrigin?.id, agent.runtimeOrigin?.revision]
 }
-
-// Missing fragments identifies the historical plain-Markdown format (including sub's partial override).
-export type AgentPromptDraft = { scope: string; revision: string; markdown: string; fragments?: BehaviorFragments }
 
 function validateDraftText(text: string, maxBytes: number) {
   if (!text.trim() || Buffer.byteLength(text) > maxBytes || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text) || Buffer.from(text).toString('utf8') !== text) {

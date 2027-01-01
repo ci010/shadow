@@ -1,5 +1,5 @@
 import { estimateUsageCost } from './cost.ts'
-import type { ToolDefinition } from '../tools/tool.ts'
+import type { ToolDefinition } from '../tools/tool-definition.ts'
 import { env } from 'node:process'
 import { OpenAICompatibleProvider, openaiChat } from './openai-compatible.ts'
 import { openaiResponses } from './openai-responses.ts'

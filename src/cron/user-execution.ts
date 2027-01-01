@@ -1,11 +1,10 @@
-import type { SessionManager } from '../sessions/session-manager.ts'
 import { ScheduleExecutionFailure } from '../workflows/contracts.ts'
 import { automationFailureKind, type CronDispatcher } from './dispatch.ts'
-import { dispatchWithResultNotification, type ResultNotificationOutcome } from './result-notifications.ts'
+import { dispatchWithResultNotification, type NotificationSessions, type ResultNotificationOutcome } from './result-notifications.ts'
 import type { CronJobHandler } from './service.ts'
 
 /** Only for ordinary user schedules. Host programs and managed learning have their own receipts. */
-export function userScheduleHandler(sessions: SessionManager, dispatcher: CronDispatcher): CronJobHandler {
+export function userScheduleHandler(sessions: NotificationSessions, dispatcher: CronDispatcher): CronJobHandler {
   return async (job, signal, context) => {
     let accepted: string | undefined
     let notification: ResultNotificationOutcome | undefined

@@ -4,6 +4,9 @@ import type { CronService, CronJob } from '../../cron/service.ts'
 import { LEARNING_AUTOMATIONS } from '../../cron/contracts.ts'
 import { LearningRunError } from './pipelines.ts'
 import type { LearningLedger, Pipeline } from './ledger.ts'
+import type { LearningPipelineStatus, LearningStatus } from './contracts.ts'
+
+export type { LearningPipelineStatus, LearningStatus } from './contracts.ts'
 
 export interface LearningConfig {
   enabled?: boolean
@@ -16,26 +19,6 @@ export interface LearningConfig {
 export type LearningCallbacks = Record<Scheduled, (
   signal: AbortSignal, job: CronJob, accepted: (sessionId: string) => void, manual?: boolean,
 ) => Promise<unknown>>
-
-export interface LearningPipelineStatus {
-  intervalMs: number
-  pending: boolean
-  dispatching: boolean
-  lastStartedAt?: string
-  lastCheckedAt?: string
-  /** Dispatch acceptance, not completion of the resulting agent session. */
-  lastDispatchedAt?: string
-  lastError?: string
-  paused?: string
-  retryAt?: string
-}
-
-export interface LearningStatus {
-  projectId: string
-  enabled: boolean
-  stopped: boolean
-  pipelines: Record<Pipeline, LearningPipelineStatus>
-}
 
 const intervalFields = {
   reflector: 'reflectIntervalMs',

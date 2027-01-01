@@ -1,5 +1,5 @@
 import { t } from './i18n.ts'
-import type { SessionRecovery } from '../../src/sessions/session-store.ts'
+import type { SessionRecovery } from '../../src/sessions/recovery-contract.ts'
 import { parseSessionActivitySnapshot } from '../../src/sessions/activity-snapshot.ts'
 
 export type SessionStage = 'idle' | 'llm' | 'tool' | 'waiting' | 'rate-limit' | 'waiting-for-call' | 'inactive' | 'pending' | 'running' | 'completed' | 'failed' | 'cancelled'

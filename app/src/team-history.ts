@@ -1,7 +1,7 @@
 import { t } from './i18n.ts'
 import type { SessionMessageSource } from './message-author.ts'
 import type { SessionDetails } from './session-details.ts'
-import type { ResponseContext } from '../../src/sessions/response-context.ts'
+import type { ResponseContext } from '../../src/sessions/response-context-contract.ts'
 
 // Display projection only. Do not remove text from stored messages, model input or diagnostics.
 // Older delegations also carry the host instructions inline before the actual assignment.

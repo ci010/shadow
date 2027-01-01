@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { botConnectionDraft, botConnectionFields, botConnectionPatch, type BotInstanceStatus } from './bot-settings.ts'
-import { mountBotUi, settleBotUi } from './bot-ui-test-helpers.ts'
+import { mountBotUi, settleBotUi } from '../testing/bot-ui-test-helpers.ts'
 
 const fixture = (patch: Partial<BotInstanceStatus> = {}): BotInstanceStatus => ({ id: 'qq-bot', projectId: 'p', platform: 'qq', displayName: 'Existing QQ', label: 'QQ', enabled: false, configured: true, state: 'disabled', config: { appId: 'saved-id', sandbox: true, allowFrom: ['alice'], adminChats: ['room'], trustedChats: ['trusted'], intents: 123 }, secrets: { secret: true }, ...patch })
 const props = { apiBase: 'http://localhost/projects/p', projectId: 'p', active: true, available: true, compact: true }

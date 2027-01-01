@@ -1,13 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { lstatSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { SessionManager } from '../sessions/session-manager.ts'
+import type { ScheduledSessions, SessionDelivery, SessionReader, SessionResults } from '../sessions/ports.ts'
 import { projectDataPaths, projectStoragePath } from '../utils/data-paths.ts'
 import { writePrivateFile } from '../utils/private-file.ts'
-import type { CronJob } from './service.ts'
+import { isResultNotification, validNotificationSessionId, type CronJob } from './job.ts'
 
-const modes = ['always', 'on-success', 'on-failure', 'on-change', 'silent'] as const
-export type ResultNotification = { mode: typeof modes[number]; sessionId?: string }
+export { isResultNotification, type ResultNotification } from './job.ts'
 export type ResultNotificationOutcome = {
   /** Delivered means mailbox admission, not a model response or an external send. */
   status: 'delivered' | 'skipped' | 'failed'
@@ -15,16 +14,10 @@ export type ResultNotificationOutcome = {
   reason?: string
 }
 
-type Authority = Pick<SessionManager, 'assertCanScheduleSession' | 'isManagedConversation'>
-type Sessions = Authority & Pick<SessionManager, 'getExecutionResult' | 'deliver' | 'workspace' | 'projectId'>
-const validId = (id: unknown): id is string => typeof id === 'string' && !!id && id === id.trim() && !/[\x00-\x1f\x7f]/.test(id)
-
-export function isResultNotification(value: unknown): value is ResultNotification {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
-  const { mode, sessionId } = value as ResultNotification
-  return Object.hasOwn(value, 'mode') && modes.includes(mode)
-    && Object.keys(value).every(key => key === 'mode' || key === 'sessionId')
-    && (sessionId === undefined || (mode !== 'silent' && validId(sessionId)))
+type Authority = Pick<ScheduledSessions, 'assertCanScheduleSession'> & Pick<SessionReader, 'isManagedConversation'>
+export type NotificationSessions = Authority & SessionDelivery & SessionResults & {
+  readonly workspace: string
+  readonly projectId?: string
 }
 
 /** Preview and admission use the same live policy. A receipt sink is not a send
@@ -33,7 +26,7 @@ export function assertResultNotification(sessions: Authority, originSessionId: s
   if (value === undefined) return
   if (!isResultNotification(value)) throw new TypeError('Invalid result notification mode or destination')
   if (value.mode === 'silent') return
-  if (!validId(originSessionId)) throw new Error('Result notification requires an origin session')
+  if (!validNotificationSessionId(originSessionId)) throw new Error('Result notification requires an origin session')
   const target = value.sessionId ?? originSessionId
   sessions.assertCanScheduleSession(originSessionId, target)
   if (sessions.isManagedConversation(originSessionId) || sessions.isManagedConversation(target)) {
@@ -46,7 +39,7 @@ const pending = new Map<string, Promise<ResultNotificationOutcome>>()
 
 /** Single Project writer; serialize comparison through admission even for overlapping
  * manual runs. Never persist result text, and advance only after successful admission. */
-async function changed(sessions: Sessions, job: CronJob, target: string, digest: string,
+async function changed(sessions: NotificationSessions, job: CronJob, target: string, digest: string,
   send: () => Promise<ResultNotificationOutcome>): Promise<ResultNotificationOutcome> {
   const { root, state } = projectDataPaths(sessions.workspace)
   const directory = projectStoragePath(root, '.cron')
@@ -97,7 +90,7 @@ function failureSummary(error: unknown): string {
 /** Only ordinary fresh dispatches. Neither delivery, comparison nor observer failure
  * changes the scheduler's execution result (in particular, never replay inference). */
 export async function dispatchWithResultNotification(
-  sessions: Sessions, job: CronJob, signal: AbortSignal,
+  sessions: NotificationSessions, job: CronJob, signal: AbortSignal,
   dispatch: () => Promise<string>, report?: (outcome: ResultNotificationOutcome) => void,
 ): Promise<string> {
   const { notification, originSessionId } = job

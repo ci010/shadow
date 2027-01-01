@@ -1,4 +1,4 @@
-import type { SystemPromptSection } from './builder.ts'
+import type { SystemPromptSection } from './prompt-contract.ts'
 
 export const PROMPT_SEPARATOR = '\n\n---\n\n'
 

@@ -1,10 +1,12 @@
 import type { PowerMonitor } from 'electron'
 import type { WindowControlTarget, WindowControlsIpc } from './window-controls.js'
 
-export const PRESENCE_CHANNEL = 'shadow:presence:system'
-type DisplayState = 'attached' | 'headless' | 'unknown'
+import { PRESENCE_CHANNEL, type SystemPresence } from './presence-contract.js'
+
+export { PRESENCE_CHANNEL, type SystemPresence, type DesktopPresenceApi } from './presence-contract.js'
+
+type DisplayState = NonNullable<SystemPresence['display']>
 type DisplaySource = { getAllDisplays(): ReadonlyArray<{ id: number }> }
-export interface SystemPresence { idleSeconds: number; locked: boolean | null; display?: DisplayState }
 
 /** OS display topology only; never forward display IDs, names or coordinates. */
 function displayState(screen?: DisplaySource): DisplayState {
@@ -16,7 +18,6 @@ function displayState(screen?: DisplaySource): DisplayState {
     return displays.some(({ id }) => Number.isInteger(id) && id !== -1 && id !== -10) ? 'attached' : 'unknown'
   } catch { return 'unknown' }
 }
-export interface DesktopPresenceApi { system(): Promise<SystemPresence> }
 
 /** Only coarse OS state. Never register global input hooks or read key contents. */
 export function installPresence(ipc: WindowControlsIpc, window: Pick<WindowControlTarget, 'webContents' | 'isDestroyed' | 'once'>,

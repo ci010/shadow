@@ -37,6 +37,9 @@ export type ManagedShell =
   | 'powershell'
   | 'pwsh'
 
+/** The exec selection also allows the inline runtime, which is not an OS shell. */
+export type ExecShell = ManagedShell | 'javascript'
+
 export interface DetectedExecShell {
   name: string
   command: string

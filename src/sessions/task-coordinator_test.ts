@@ -108,3 +108,32 @@ test('a failed worker retries only at the settled version; next run cannot inher
   assert.equal(deliveries.length, 1)
   assert.ok(tasks.isRunInput(deliveries[0]!.input))
 })
+
+test('pending local task publishes the new run only after persistence succeeds', async () => {
+  const { tasks, worker, owner, id, host } = taskFixture('parent')
+  delete worker.task
+  worker.executionStatus = 'pending'
+  tasks.initialize(worker)
+  assert.equal(Object.hasOwn(worker, 'task'), false)
+  tasks.initialize(worker, owner)
+  await tasks.configureTaskReview(id, 'check', { mode: 'parent', criteria: 'verified', maxRounds: 2 })
+  const before = host.state(id)!.task!
+  assert.equal(before.version, 0)
+  assert.equal(before.creatorSessionId, owner)
+  assert.equal(before.workerSessionId, id)
+  host.store.saveState = async () => { throw new Error('disk full') }
+  await assert.rejects(tasks.startRun(worker), /disk full/)
+  assert.equal(worker.task, before)
+  assert.equal(before.activeRunId, undefined)
+  host.store.saveState = async (key, snapshot) => {
+    assert.equal(key, id)
+    assert.equal(worker.task, before)
+    assert.ok(snapshot.task!.activeRunId)
+    assert.equal(snapshot.task!.version, 1)
+    assert.deepEqual(snapshot.task!.workflow, before.workflow)
+    assert.deepEqual(snapshot.task!.reportedRunIds, [])
+  }
+  await tasks.startRun(worker)
+  assert.ok(host.state(id)!.task!.activeRunId)
+  assert.equal(worker.executionStatus, 'pending')
+})

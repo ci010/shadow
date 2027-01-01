@@ -1,5 +1,8 @@
+import type { ToolParameters } from './tool-definition.ts'
 import type { ExecutionContext } from './context.ts'
 import type { ContentPart } from '../providers/provider.ts'
+
+export type { ToolDefinition, ToolParameters } from './tool-definition.ts'
 
 export type ToolResult = string | { content: ContentPart[]; isError?: boolean }
 
@@ -43,30 +46,6 @@ export function requireToolText(result: ToolResult): string {
 }
 
 /**
- * JSON-Schema-style parameter definition for a tool, compatible with
- * OpenAI function-calling format.
- */
-export interface ToolParameters {
-  type: 'object'
-  properties: Record<string, {
-    type: string
-    description?: string
-    enum?: string[]
-    minItems?: number
-    maxItems?: number
-    items?: {
-      type: string
-      properties?: Record<string, { type: string; description?: string }>
-      required?: string[]
-      additionalProperties?: boolean
-    }
-    default?: unknown
-  }>
-  required?: string[]
-  [key: string]: unknown
-}
-
-/**
  * A single tool that the agent can invoke.
  */
 export interface Tool<Result extends ToolResult = string> {
@@ -100,19 +79,6 @@ export interface Tool<Result extends ToolResult = string> {
   ): Promise<Result>
 
   getChatTextDisplay?(args: Record<string, unknown>): string
-}
-
-/**
- * OpenAI function-calling tool definition shape.
- */
-export interface ToolDefinition {
-  type: 'function'
-  function: {
-    name: string
-    description: string
-    parameters: ToolParameters
-  }
-  optIn?: boolean
 }
 
 /**

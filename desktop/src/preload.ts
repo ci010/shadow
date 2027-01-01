@@ -1,4 +1,4 @@
-import { PRESENCE_CHANNEL } from './presence.js'
+import { PRESENCE_CHANNEL } from './presence-contract.js'
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import {
   IPC_CHANNELS,

@@ -252,7 +252,7 @@ export interface DiscordIntegrationTransport {
 
 export interface DiscordAdapterIntegration {
   processorStorageId?: string
-  classifyObservation?(proof:DiscordObservationProof,data:Record<string,unknown>,signal:AbortSignal):Promise<import('../events/input-classifier.ts').Classification>
+  classifyObservation?(proof:DiscordObservationProof,data:Record<string,unknown>,signal:AbortSignal):Promise<import('../events/input-classifier-contract.ts').Classification>
   /** Production source-only lookup and lazy BOT-owned strategy dispatch. */
   observationRevision?: (scopeId: string) => string | undefined
   observationScopes?(data: Record<string, unknown>): string[]

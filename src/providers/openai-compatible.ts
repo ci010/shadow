@@ -2,7 +2,7 @@ import { observeResponseMode } from './request-meter.ts'
 import { httpFailure } from './http-failure.ts'
 import { prepareRequestBody } from './request-body.ts'
 import { withProviderRetry, providerRetryScope } from './retry.ts'
-import type { ToolDefinition } from '../tools/tool.ts'
+import type { ToolDefinition } from '../tools/tool-definition.ts'
 import { isGptModel, type ReasoningEffort, type ThinkingConfig } from '../agent/llm-config.ts'
 import { spanAttributes } from '../otel/tracing.ts'
 import type {

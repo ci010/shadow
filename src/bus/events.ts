@@ -132,8 +132,8 @@ export interface OutboundMessage {
   toolCallId?: string
   toolName?: string
   /** Recorded author envelope for a peer message, not assistant response text. */
-  sessionMessage?: import('../providers/provider.ts').ChatMessage
-  responseContext?: import('../sessions/response-context.ts').ResponseContext
+  sessionMessage?: import('../providers/message-contract.ts').ChatMessage
+  responseContext?: import('../sessions/response-context-contract.ts').ResponseContext
   /**
    * When true, signals that this is the final message for this queryId.
    * The channel manager will release any stored message-ID tracking for this query.

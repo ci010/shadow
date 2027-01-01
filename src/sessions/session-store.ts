@@ -1,12 +1,12 @@
 import type { WorkKickoffStamp } from '../initiatives/work-kickoff.ts'
-import type { AgentPromptDraft } from '../agent/context/sub-override.ts'
+import type { AgentPromptDraft } from '../agent/context/prompt-contract.ts'
 import type { PromptVersion } from '../agent/context/prompt-version.ts'
-import type { TeamState } from './team.ts'
+import type { TeamState } from './stored-team.ts'
 import type { TaskRecord } from './task-record.ts'
-import type { ChatMessage } from '../providers/provider.ts'
-import { providerFailureKinds, type ProviderFailureKind } from '../providers/provider.ts'
+import type { ChatMessage } from '../providers/message-contract.ts'
+import type { SessionRecovery } from './recovery-contract.ts'
 import type { ReasoningEffort, ThinkingConfig } from '../agent/llm-config.ts'
-import type { ExecShell } from '../tools/shell.ts'
+import type { ExecShell } from '../execution/processes/shells.ts'
 import type { WorkdirRefV2 } from './locality.ts'
 import type { ExecutionMode } from './execution-mode.ts'
 import type { AutomationSessionRef } from '../cron/contracts.ts'
@@ -57,38 +57,7 @@ export function parseFinalReplyTimes(value: unknown): string[] | undefined {
 export const RECOVERY_TAIL_BYTES = 1024 * 1024
 export const RECOVERY_TAIL_ROWS = 1024
 
-export interface SessionRecovery {
-  id: string
-  reason: 'stopped' | 'interrupted' | 'failed'
-  /** Audience of the unfinished turn; absent on older recoveries. */
-  userInvolved?: boolean
-  /** Unfinished persisted calls; continuing may replay tools without durable reconciliation. */
-  pendingToolCalls?: number
-  providerFailure?: ProviderFailureKind
-}
-
-export function parseSessionRecovery(value: unknown): SessionRecovery | undefined {
-  if (value === undefined) return undefined
-  if (!value || typeof value !== 'object' || !('id' in value) || typeof value.id !== 'string' || !value.id
-    || !('reason' in value) || (value.reason !== 'stopped' && value.reason !== 'interrupted' && value.reason !== 'failed')) {
-    throw new TypeError('Invalid session recovery metadata')
-  }
-  const userInvolved = 'userInvolved' in value ? value.userInvolved : undefined
-  if ('userInvolved' in value && typeof userInvolved !== 'boolean') {
-    throw new TypeError('Invalid session recovery metadata')
-  }
-  const pendingToolCalls = 'pendingToolCalls' in value ? value.pendingToolCalls : undefined
-  if (pendingToolCalls !== undefined && (typeof pendingToolCalls !== 'number'
-    || !Number.isSafeInteger(pendingToolCalls) || pendingToolCalls < 0)) throw new TypeError('Invalid session recovery metadata')
-  const providerFailure = 'providerFailure' in value ? value.providerFailure : undefined
-  if (providerFailure !== undefined && !providerFailureKinds.some(kind => kind === providerFailure)) {
-    throw new TypeError('Invalid session recovery provider failure')
-  }
-  return { id: value.id, reason: value.reason,
-    ...(providerFailure !== undefined ? { providerFailure: providerFailure as ProviderFailureKind } : {}),
-    ...(typeof userInvolved === 'boolean' ? { userInvolved } : {}),
-    ...(typeof pendingToolCalls === 'number' ? { pendingToolCalls } : {}) }
-}
+export { parseSessionRecovery, type SessionRecovery } from './recovery-contract.ts'
 
 // ── Shared types ────────────────────────────────────────────────────────────
 
@@ -170,6 +139,9 @@ export function parseSessionFollowUpState(value: unknown): SessionFollowUpState 
   return { dueAt, wakes, startedAt, phase, inputId }
 }
 
+/** Explicitly assigned at creation; legacy automation classification never opts records in. */
+export interface FreshAutomationPolicy { version: 1; kind: 'fresh-automation'; jobId: string }
+
 export interface SessionState {
   /** Assembly pin, independent of definition ID and draft revision. */
   promptVersion?: PromptVersion
@@ -192,7 +164,7 @@ export interface SessionState {
   /** Closeout receipt: legacy live entries are reversible; cold archive snapshots are immutable. */
   retirement?: import('./retirement-contract.ts').RetirementReceipt
   /** Future-only opt-in. Never inferred from historical agent names or addresses. */
-  statePersistence?: import('./fresh-automation-state.ts').FreshAutomationPolicy
+  statePersistence?: FreshAutomationPolicy
   /** Durable caller-side outcome barrier; execution completion alone is insufficient. */
   automationCallerSettled?: boolean
   /** A persisted scope reference, never a live authorization lease. */

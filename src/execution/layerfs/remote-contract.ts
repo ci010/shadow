@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 /** A node service, not a native workdir operation or arbitrary script dispatcher. */
 export const LAYERFS_REMOTE_OPERATION = 'layerfs.service'
 export const LAYERFS_REMOTE_FEATURE = 'layerfs-service-v1'
-export interface RemoteLayerFSLocation { version: 1; nodeId: string; pairingId: string; projectScope: string }
+export type { RemoteLayerFSLocation } from './remote-location.ts'
 export const remoteLayerFSActions = ['doctor', 'setup_plan', 'setup', 'bootstrap_plan', 'bootstrap', 'bootstrap_status', 'bootstrap_cancel', 'bootstrap_reconcile',
   'runtime_plan', 'runtime_start', 'runtime_recover', 'runtime_status', 'runtime_context', 'resource_register', 'resource_list',
   'resource_inspect', 'workspace_create', 'workspace_fork', 'ensure_ready', 'read', 'write', 'search', 'exec', 'status',

@@ -1,4 +1,4 @@
-import type { CronJobDef } from './service.ts'
+import type { CronJobDef } from './job.ts'
 
 /** Ordinary persisted job template, not a managed controller or a separate scheduler. */
 export const SESSION_CLEANUP_DEFAULT_KEY = 'session-cleanup-v1'

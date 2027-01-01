@@ -1,5 +1,5 @@
-import type { SessionManager } from '../sessions/session-manager.ts'
-import { cronContextMode, type CronJob } from './service.ts'
+import type { ScheduledSessions, StartSessionOptions } from '../sessions/ports.ts'
+import { cronContextMode, type CronJob } from './job.ts'
 import type { ReasoningEffort } from '../agent/llm-config.ts'
 import { isAutomationAttention, type AutomationSessionRef } from './contracts.ts'
 import { isUserFreshSchedule, supportsScheduleAttention } from './delivery.ts'
@@ -37,7 +37,7 @@ function withDeadline(parent: AbortSignal, timeoutMs: number) {
 /** All fresh executions, including learning, enter the normal SessionManager lifecycle. */
 export class CronDispatcher {
   constructor(
-    private sessions: SessionManager,
+    private sessions: ScheduledSessions,
     private deliverEvent: (job: CronJob, targetSessionId: string, signal: AbortSignal, scheduledTick?: true) => Promise<void>,
     private changed: (sessionId?: string) => void = () => {},
   ) {}
@@ -52,7 +52,7 @@ export class CronDispatcher {
     return target
   }
 
-  async dispatch(job: CronJob, signal: AbortSignal, task = job.task ?? '', onAccepted?: (sessionId: string) => void, executionLimits?: NonNullable<Parameters<SessionManager['startSession']>[0]['executionLimits']>, inference?: { model?: string; reasoningEffort?: ReasoningEffort }): Promise<string> {
+  async dispatch(job: CronJob, signal: AbortSignal, task = job.task ?? '', onAccepted?: (sessionId: string) => void, executionLimits?: StartSessionOptions['executionLimits'], inference?: { model?: string; reasoningEffort?: ReasoningEffort }): Promise<string> {
     signal.throwIfAborted()
     if (job.program) throw new Error('Program automation requires its host handler; agent dispatch is forbidden.')
     if (job.attention !== undefined && (executionLimits || !supportsScheduleAttention(job) || !isAutomationAttention(job.attention))) {

@@ -7,7 +7,7 @@ import { selectFolder } from './identifier.ts'
 import type { FolderRegistry } from './registry.ts'
 import type { RemoteFolderRecord } from './contracts.ts'
 import type { DerivedWorkspaceRemoteBackend } from './remote-derived-workspace.ts'
-import { parseDerivedWorkspaceResult, type DerivedWorkspaceResult } from '../execution/derived-workspace-contract.ts'
+import { parseDerivedWorkspaceResult, type DerivedWorkspaceReceipt, type DerivedWorkspaceResult } from '../execution/derived-workspace-contract.ts'
 import { managedProjectScope } from '../execution/managed-workdir.ts'
 
 export interface DerivedWorkspaceRequest {
@@ -18,23 +18,7 @@ export interface DerivedWorkspaceRequest {
   name?: string
   idempotencyKey?: string
 }
-export interface DerivedWorkspaceReceipt {
-  backend: 'git-worktree'
-  projectId: string
-  sourceId: string
-  sourcePath: string
-  commonDir: string
-  commonIdentity: string
-  path: string
-  branch: string
-  baseBranch: string
-  baseCommit: string
-  description: string
-  workKey?: string
-  workspaceId?: string
-  /** Main-only correlation. Remote paths above are display snapshots, not Main addresses. */
-  remote?: { nodeId: string; sourceWorkdirId: string; workdirId: string; key: string }
-}
+export type { DerivedWorkspaceReceipt } from '../execution/derived-workspace-contract.ts'
 export interface DerivedWorkspaceCreator {
   createDerivedWorkspace(request: DerivedWorkspaceRequest, signal: AbortSignal): Promise<DerivedWorkspaceReceipt & { workspaceId: string }>
 }

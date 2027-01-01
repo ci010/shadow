@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createProjectSecretsClient } from './project-secrets.ts'
-import { mountBotUi, settleBotUi } from './bot-ui-test-helpers.ts'
+import { mountBotUi, settleBotUi } from '../testing/bot-ui-test-helpers.ts'
 
 test('client uses scoped metadata endpoints and encoded DELETE without propagating error bodies', async () => {
   const calls: string[] = []

@@ -3,7 +3,13 @@ import type { ReasoningEffort, ThinkingConfig } from '../agent/llm-config.ts'
 import type { Executor } from '../execution/executor.ts'
 import type { ToolBridgeFactory } from '../script-runtime/bridge.ts'
 import type { SessionTools } from './registry.ts'
-import type { ExecShell } from './shell.ts'
+import type { ExecShell } from '../execution/processes/shells.ts'
+
+export interface ExecutionReport {
+  content: string
+  success: boolean
+  attention?: boolean
+}
 
 export interface ResolvedToolTarget {
   cwd?: string
@@ -59,7 +65,7 @@ export interface ExecutionContext extends MessageContext {
   /** Original turn identity, independent of any later steers or tool arguments. */
   reportInputId?: string
   /** Only on the original single direct report call; not a durable receipt. */
-  stageReport?: (report: import('./automation-publish.ts').ExecutionReport) => void
+  stageReport?: (report: ExecutionReport) => void
   /** Host-only sole-call boundary; never available to nested scripts or parallel batches. */
   switchProjectFolder?: (prepared: { folderId: string; workdir: import('../sessions/locality.ts').WorkdirRefV2; content: string }) => Promise<string>
   /** Host-only sole-call boundary to schedule a session context handoff after the tool result is persisted. */

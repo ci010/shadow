@@ -28,12 +28,110 @@ export function sessionSummary(state: SessionState): SessionSummary {
   }
 }
 
+/** Execution keys normally have a single owner. Allocate an ordered set only for fan-out. */
+class Links {
+  private readonly entries = new Map<string, string | Set<string>>()
+
+  clear() { this.entries.clear() }
+
+  get(key: string): Iterable<string> | undefined {
+    const ids = this.entries.get(key)
+    return typeof ids === 'string' ? [ids] : ids
+  }
+
+  update(key: string | undefined, id: string, add: boolean) {
+    if (key === undefined) return
+    const ids = this.entries.get(key)
+    if (add) {
+      if (ids === undefined) this.entries.set(key, id)
+      else if (typeof ids !== 'string') ids.add(id)
+      else if (ids !== id) this.entries.set(key, new Set([ids, id]))
+    } else if (ids === id || (ids instanceof Set && ids.delete(id) && !ids.size)) {
+      this.entries.delete(key)
+    }
+  }
+}
+
+/** Candidate IDs only. Execution keys and ownership links are immutable after
+ * migration; receipts, permissions and completion always use current live rows. */
+export class LiveSessionLinks {
+  private readonly executions = new Links()
+  private readonly delegates = new Links()
+  private readonly teams = new Links()
+  private indexed = false
+
+  constructor(private readonly states: () => Record<string, SessionState>) {}
+
+  reset() {
+    this.executions.clear()
+    this.delegates.clear()
+    this.teams.clear()
+    this.indexed = true
+    const rows = this.states()
+    const snapshot = Object.values(rows)
+    for (const state of snapshot) {
+      if (rows[state.sessionId] !== state) this.indexed = false
+      this.update(state, true)
+    }
+    return snapshot
+  }
+
+  private update(state: SessionState, add: boolean) {
+    this.executions.update(state.executionKey, state.sessionId, add)
+    this.delegates.update(delegationOwner(state), state.sessionId, add)
+    this.teams.update(state.teamParentSessionId, state.sessionId, add)
+  }
+
+  set(state: SessionState) {
+    const id = state.sessionId
+    const rows = this.states()
+    const old = rows[id]
+    rows[id] = state
+    if (old === state) return
+    // Replacements retain their original property position. Array-index names
+    // also don't append in Object.values order. Rebuild on these rare changes.
+    if (old) {
+      if (old.executionKey !== state.executionKey || delegationOwner(old) !== delegationOwner(state)
+        || old.teamParentSessionId !== state.teamParentSessionId) this.reset()
+    } else if (String(Number(id) >>> 0) === id) this.reset()
+    else this.update(state, true)
+  }
+
+  remove(id: string) {
+    const rows = this.states()
+    if (rows[id]) this.update(rows[id], false)
+    delete rows[id]
+  }
+
+  execution(key: string) {
+    const rows = this.states()
+    if (!this.indexed) return Object.values(rows).find(state => state.executionKey === key)
+    for (const id of this.executions.get(key) ?? []) {
+      const state = rows[id]
+      if (state && state.executionKey === key) return state
+    }
+  }
+
+  teamIds(owner: string) { return this.teams.get(owner) }
+
+  children(owner: string): SessionState[] {
+    const rows = this.states()
+    if (!this.indexed) return Object.values(rows).filter(state => delegationOwner(state) === owner)
+    const result: SessionState[] = []
+    for (const id of this.delegates.get(owner) ?? []) {
+      const state = rows[id]
+      if (state && delegationOwner(state) === owner) result.push(state)
+    }
+    return result
+  }
+}
+
 type ArchiveReader = Pick<SessionStore, 'archiveRevision' | 'queryArchivedStates' | 'readArchivedState' | 'countArchivedStates' | 'archiveFeatureStates'>
 
 /** Read-only Project inventory. Live rows win; archived rows never enter the live registry. */
 export class SessionCatalog {
   constructor(private readonly projectId: string | undefined, private readonly store: ArchiveReader,
-    private readonly liveStates: () => SessionState[]) {}
+    private readonly liveStates: () => SessionState[], private readonly links?: Pick<LiveSessionLinks, 'children'>) {}
 
   private summaryArchive?: { revision: string; states: SessionState[] }
 
@@ -66,8 +164,8 @@ export class SessionCatalog {
     return this.withArchived(live, query)
   }
 
-  historyChildren(parentId: string, liveChildren?: SessionState[]): Promise<SessionState[]> {
-    const live = liveChildren ?? this.liveStates().filter(state => delegationOwner(state) === parentId)
+  historyChildren(parentId: string): Promise<SessionState[]> {
+    const live = this.links?.children(parentId) ?? this.liveStates().filter(state => delegationOwner(state) === parentId)
     return this.withArchived(live, { parentId })
   }
 
@@ -92,7 +190,8 @@ export class SessionCatalog {
     const projectId = this.projectId ?? query.projectId
     const limit = query.limit ?? 100, offset = query.offset ?? 0
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 10000 || !Number.isSafeInteger(offset) || offset < 0) throw new Error('Invalid history page')
-    const live = this.liveStates().filter(state => (!projectId || state.projectId === projectId)
+    const candidates = query.parentId && this.links ? this.links.children(query.parentId) : this.liveStates()
+    const live = candidates.filter(state => (!projectId || state.projectId === projectId)
       && (!query.jobId || resolveAutomationSession(state)?.jobId === query.jobId)
       && (!query.parentId || delegationOwner(state) === query.parentId)
       && (!query.executionKey || state.executionKey === query.executionKey)

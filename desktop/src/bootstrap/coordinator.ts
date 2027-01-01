@@ -7,7 +7,7 @@ import type { NativeDirectorySelection } from '../ipc-contract.js'
 import type { LaunchProfileStore, LaunchProfile } from './launch-profile.js'
 import type { ChildBootstrap, ChildPairInput, ChildSetupInfo } from './child.js'
 import type { MainAgentConfigInitializer } from './main-agent-config.js'
-import { startupFailure, type StartupFailure } from '../sidecar/startup-diagnostics.js'
+import { startupFailure, type BootstrapCommandResult, type EnsureRuntimeResult } from './contract.js'
 import {
   createWizardState,
   transitionWizard,
@@ -17,6 +17,8 @@ import {
 } from '../wizard/state-machine.js'
 import { isIrohEndpoint } from './pairing-transport.js'
 import type { RuntimeLaunchOptions } from '../sidecar/runtime-host.js'
+
+export type { BootstrapCommandResult, MainRuntimeContext, ChildRuntimeContext, EnsureRuntimeResult } from './contract.js'
 
 export type MainRuntimeStartOptions = RuntimeLaunchOptions
 
@@ -32,32 +34,6 @@ export interface MainRuntimeHost {
   start(options: MainRuntimeStartOptions): Promise<MainRuntimeStatus>
 }
 
-export type BootstrapCommandResult =
-  | { readonly ok: true; readonly state: WizardState }
-  | { readonly ok: false; readonly code: 'invalid-state' | 'invalid-selection' | 'write-failed' | 'launch-failed'; readonly state: WizardState }
-
-export interface MainRuntimeContext {
-  readonly version: 1
-  readonly mode: 'main'
-  readonly localNodeId: string
-  readonly mainConnection: 'connected'
-  readonly mainLatencyMs: null
-  readonly apiBase: string
-}
-
-export type EnsureRuntimeResult =
-  | { readonly ok: true; readonly context: MainRuntimeContext | ChildRuntimeContext }
-  | { readonly ok: false; readonly code: 'invalid-state' | 'profile-missing' | 'runtime-unavailable'; readonly failure?: StartupFailure }
-
-export interface ChildRuntimeContext {
-  readonly version: 1
-  readonly mode: 'child'
-  readonly localNodeId: string
-  readonly mainStorageScope?: string
-  readonly mainConnection: 'connecting'
-  readonly mainLatencyMs: null
-  readonly apiBase: string
-}
 const PRIVILEGED_EVENTS = new Set<WizardEvent['type']>([
   'data-directory-selected',
   'main-initialized',

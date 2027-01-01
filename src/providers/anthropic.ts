@@ -11,7 +11,7 @@ import type {
   LLMResponse,
   ToolCall,
 } from './provider.ts'
-import type { ToolDefinition } from '../tools/tool.ts'
+import type { ToolDefinition } from '../tools/tool-definition.ts'
 import { env } from 'node:process'
 
 const ANTHROPIC_VERSION = '2023-06-01'

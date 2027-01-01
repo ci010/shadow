@@ -1,4 +1,4 @@
-import type { SystemPromptSection } from './builder.ts'
+import type { SystemPromptSection } from './prompt-contract.ts'
 
 const GROUPS = ['information', 'behavior'] as const
 const TITLES = { information: 'Information', behavior: 'Behavior' }

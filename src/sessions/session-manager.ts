@@ -18,10 +18,9 @@ import { isImportedContext, reflectionScope, type ReflectionHost, type Reflectio
 import { FOLLOW_UP_SOURCE } from './session-follow-up.ts'
 import { FollowUpScheduler } from './follow-up-scheduler.ts'
 import { WorkInboxCoordinator, type WorkAdmission } from './work-inbox-coordinator.ts'
-import { SessionCatalog, sessionSummary, type SessionSummary } from './session-catalog.ts'
+import { LiveSessionLinks, SessionCatalog, sessionSummary, type SessionSummary } from './session-catalog.ts'
 import { SessionHistory } from './session-history.ts'
 import { UserPresence, resolveUserWaitPolicy, type UserWaitPolicy } from './presence.ts'
-import { createTaskLifecycle, transitionTaskLifecycle } from './task-lifecycle.ts'
 import { TaskCoordinator } from './task-coordinator.ts'
 import type { TaskRecord } from './task-record.ts'
 import { validateFreshAutomationState } from './fresh-automation-state.ts'
@@ -43,7 +42,7 @@ import { parseAutomationSessionRef, parseOrganizationOutcome, resolveAutomationS
 import { parseInitiativeId } from './initiative-metadata.ts'
 import {
   ConversationContextsBusyError, type ConversationContextControl, type HistoryQuery, type HistoryResult,
-  type SessionActivity, type SessionDelivery, type SessionReader,
+  type SessionActivity, type SessionDelivery, type SessionReader, type StartSessionOptions,
 } from './ports.ts'
 import type { AgentTypesManager } from '../agent/types/manager.ts'
 import { isRetiredBuiltinGeneral, type AgentTypeDefinition } from '../agent/types/types.ts'
@@ -65,12 +64,12 @@ import type { HandoffManager } from './handoff/manager.ts'
 import { saveInitialHandoff, type InitialHandoff } from './handoff/initial.ts'
 import type { ChatMessage, LLMProvider, LLMResponseUsage } from '../providers/provider.ts'
 import { ImportTool } from '../tools/load-tool.ts'
-import { SessionTools, Tools, type TrustedExecutionLimits } from '../tools/registry.ts'
-import type { ExecShell } from '../tools/shell.ts'
+import { SessionTools, Tools } from '../tools/registry.ts'
+import type { ExecShell } from '../execution/processes/shells.ts'
 import { sanitizeToolPairs } from '../utils/messages.ts'
 import { Span } from '../otel/tracing.ts'
 import { newPhysicalSessionId } from '../utils/paths.ts'
-import { hasTruncatedLegacyHistory, physicalSessionId, SessionIdentityError } from './session-identity.ts'
+import { hasTruncatedLegacyHistory, ownsPhysicalSegment, physicalSessionId, SessionIdentityError } from './session-identity.ts'
 import { isDelegationToolAllowed, isToolAllowed } from '../utils/tool-allow.ts'
 import { errMsg } from '../utils/truncate.ts'
 import { EphemeralSession } from './ephemeral-session.ts'
@@ -175,37 +174,7 @@ export interface SessionManagerDeps {
   sleep?: SleepConfig
 }
 
-export interface StartSessionOptions {
-  statePersistence?: SessionState['statePersistence']
-  automation?: AutomationSessionRef
-  locality?: Pick<SessionState, 'workspaceRoot' | 'workdir' | 'folderId' | 'initiativeId'>
-  mode?: ExecutionMode
-  waitForCompletion?: boolean
-  onAccepted?: (sessionId: string) => void
-  signal?: AbortSignal
-  /** Agent type name (e.g. 'reflector', 'general'). Required. */
-  agentType: string
-  /** The task/message content to send to the session. */
-  task: string
-  /** Channel name. Defaults to 'heartbeat'. */
-  channel?: string
-  /** Chat ID. Auto-generated if omitted. */
-  chatId?: string
-  /** Model override for this session. */
-  model?: string
-  /** Trusted caller inference override, set before first admission. */
-  reasoningEffort?: SessionConfig['reasoningEffort']
-  /** Trusted internal caller output ceiling; persisted with this execution, not a provider retry. */
-  maxTokens?: number
-  /** Trusted one-shot policy; only host-dispatched Project reflection may omit aggregate ceilings. */
-  executionLimits?: TrustedExecutionLimits
-  /** Additional ceilings only; never changes role or trusted tool permissions. */
-  automationBudget?: Parameters<SessionTools['tightenAutomationBudget']>[0]
-  /** Host-only admission grant; never persisted or inherited by children. */
-  automationWorkRead?: boolean
-  /** Additional context appended to the task. */
-  context?: string
-}
+export type { StartSessionOptions } from './ports.ts'
 
 /**
  * Session + handoff persistence manager.
@@ -276,20 +245,12 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
   private sessionStates: Record<string, SessionState> = {}
   private readonly sleepInactivityMs: number
   private readonly executionAdmissions = new Map<string, Promise<string>>()
-  // Index immutable links only. Read mutable metadata and permissions afresh at inference.
-  private readonly teamIds = new Map<string, Set<string>>()
-  private indexMember(state: SessionState) {
-    const owner = state.teamParentSessionId
-    if (!owner) return
-    const ids = this.teamIds.get(owner) ?? new Set<string>()
-    ids.add(state.sessionId)
-    this.teamIds.set(owner, ids)
-  }
+  private readonly links = new LiveSessionLinks(() => this.sessionStates)
 
   teamRoster(owner: string, projectId: string | undefined): TeamMember[] {
-    const ids = this.teamIds.get(owner)
+    const ids = this.links.teamIds(owner)
     const origin = this.sessionStates[owner]
-    if (!ids?.size || !projectId || projectId !== this.projectId || !isOwnerSession(origin, projectId)
+    if (!ids || !projectId || projectId !== this.projectId || !isOwnerSession(origin, projectId)
       || origin.automaticWork || origin.channelBoundary || origin.retirement || this.isManagedConversation(owner)) return []
     try { this.assertCanCreateChild(owner, 'task') } catch { return [] }
     const role = this.resolveAgentTypeTools(origin.agentType)
@@ -661,7 +622,7 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
     const existing = this.executionAdmissions.get(key)
     if (existing) return existing
     const work = Promise.resolve().then(async () => {
-      const state = Object.values(this.sessionStates).find(state => state.executionKey === key)
+      const state = this.links.execution(key)
         ?? (await this.store.queryArchivedStates?.({ projectId: this.deps.projectId, executionKey: key, limit: 1 }))?.[0]
       if (state) return this.executionReceipt(state.sessionId)
       return operation()
@@ -887,7 +848,7 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
       settleTeam: (state, fact) => this.teamDesk.settle(state, fact),
       afterReport: () => this.retrySettledAutomations(),
     })
-    this.catalog = new SessionCatalog(deps.projectId, deps.store, () => Object.values(this.sessionStates))
+    this.catalog = new SessionCatalog(deps.projectId, deps.store, () => Object.values(this.sessionStates), this.links)
     this.history = new SessionHistory(deps.store, {
       projectId: deps.projectId,
       resolveIdentity: id => this.resolveSessionIdentity(id),
@@ -1052,10 +1013,9 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
     }))
     // Load all session states into memory cache
     this.sessionStates = await startup.measure('session-load', () => this.store.listAllStates())
-    this.teamIds.clear()
+    // Even the first startup finalizer needs to see later children.
     this.pendingArchives.clear()
-    for (const state of Object.values(this.sessionStates)) {
-      this.indexMember(state)
+    for (const state of this.links.reset()) {
       if (state.statePersistence && state.automationCallerSettled) await this.finalizeAutomation(state.sessionId)
     }
     for (const state of Object.values(this.sessionStates)) {
@@ -1064,6 +1024,7 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
       }
     }
     await startup.measure('session-migrate', async () => {
+      let migratedModes = false
       // Migration replaces these fields, never mutates nested values. Do not
       // serialize unrelated prompt drafts, working context or task payloads.
       const migrationFields = (s: SessionState) => [s.automaticWork, s.automation, s.automationVersion,
@@ -1089,6 +1050,7 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
             ? 'task' : ['general', 'sub', 'explore', 'plan'].includes(state.agentType ?? 'general')
             ? 'session' : this.deps.agentTypes.resolve(state.agentType ?? 'general')?.defaultMode ?? 'session'
           state.mode = historical
+          migratedModes = true
         }
         if (state.mode === 'session') {
           const formerOwner = state.parentSessionId ?? (state.parent?.index === undefined
@@ -1108,6 +1070,7 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
         if (state.mode !== 'session') state.executionId ??= state.sessionId
         if (!isDeepStrictEqual(migrationFields(state), persisted)) await this.store.saveState(state.sessionId, state)
       }
+      if (migratedModes) this.links.reset()
     })
     await startup.measure('session-lineage', async () => {
       for (const state of Object.values(this.sessionStates)) {
@@ -1525,7 +1488,7 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
               pendingTakeover = { previous: current.lastUserMessageAt, at }
             }
             current.lastUserMessageAt = at
-            if (current.followUp === null && this.canFollowUp(current) && !input.source.sender.isGroup) delete current.followUp
+            this.followUps.onUserMessage(current, input.source.sender.isGroup)
             await this.store.saveState(sessionId, current)
           }
         }
@@ -1541,10 +1504,7 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
           }
         }
         if (state?.task && state.executionStatus === 'pending') {
-          const task = state.task
-          const next = { ...transitionTaskLifecycle(task, state.sessionId, { type: 'start_run', runId: crypto.randomUUID() }), version: task.version + 1, reportedRunIds: task.reportedRunIds }
-          await this.store.saveState(sessionId, { ...state, task: next })
-          state.task = next
+          await this.tasks.startRun(state)
         }
         if (state?.automaticWork && !(deliveryInput.kind === 'control' && deliveryInput.command.type === 'cancel')) {
           const record = this.alignment?.get(state.automaticWork.key)
@@ -1887,8 +1847,8 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
         .some(task => task.kind !== 'process' && (task.status === 'running' || task.status === 'cancelling'))
       : this.isWaitingForExternalExecution(id)
     if (external || this.hasActiveCall(id) || this.ownedCreations.get(id)?.size) return true
-    return Object.values(this.sessionStates).some(child => {
-      if (delegationOwner(child) !== id || child.mode !== 'task') return false
+    return this.links.children(id).some(child => {
+      if (child.mode !== 'task') return false
       if (child.task?.workflow) return !child.task.workflow.terminal || !child.task.workflow.delivered
       return !['completed', 'failed', 'cancelled'].includes(child.executionStatus ?? '') || !!child.reportTo && !child.completionReported
     })
@@ -2179,7 +2139,7 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
       state.automationReplyTo = stateFields.automationReplyTo
       validateAutomationReply(state)
     }
-    if (state.mode === 'task' && ownerId && !state.automation && !state.statePersistence) state.task = { ...createTaskLifecycle({ creatorSessionId: ownerId, workerSessionId: sessionId }), version: 0, reportedRunIds: [] }
+    this.tasks.initialize(state, ownerId)
     if (state.mode !== 'session') state.executionId = sessionId
     if (state.statePersistence) {
       if (!this.store.archiveState) throw new Error('Store does not support fresh automation persistence')
@@ -2221,8 +2181,7 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
         await this.store.createSessionLog(physicalSessionId, initial)
         await this.store.saveState(sessionId, state)
       }
-      this.sessionStates[sessionId] = state
-      this.indexMember(state)
+      this.links.set(state)
       this.deps.bus.emit('session.changed', { sessionId })
     } finally {
       settled.resolve()
@@ -2476,7 +2435,7 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
     const changes: Partial<SessionState> = {}
     if ('topic' in patch && typeof patch.topic !== 'string') throw new TypeError('Topic must be text')
     if ('focus' in patch) changes.focus = parseSessionFocus(patch.focus)
-    if ('followUp' in patch) changes.followUp = parseSessionFollowUp(patch.followUp)
+    const plan = 'followUp' in patch ? parseSessionFollowUp(patch.followUp) : undefined
     if ('completed' in patch) {
       if (typeof patch.completed !== 'boolean') throw new TypeError('completed must be boolean')
       changes.completed = patch.completed
@@ -2496,21 +2455,8 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
         }
         changes.sessionNotes = parseSessionNotes(patch.sessionNotes)
       }
-      if ('followUp' in patch && !this.canFollowUp(state)) throw new Error('Follow-up is available only in ordinary owner Web sessions')
-      if (changes.followUp && changes.completed === undefined && state.completed) {
-        throw new Error('Reopen the session with completed: false before scheduling follow-up')
-      }
-      const wake = state.sessionFollowUp
       const active = this.sessions[sessionId]
-      // A claimed wake is already disarmed. Keep its receipt until turn settlement
-      // so clearing the plan before an ask doesn't orphan a same-turn replacement.
-      const claimedByActiveTurn = wake?.dueAt === 0 && active instanceof Session && wake.inputId === active.activeRequestId
-      if (changes.completed === true) {
-        changes.followUp = undefined
-        changes.sessionFollowUp = undefined
-      } else if (changes.followUp === null && !claimedByActiveTurn) {
-        changes.sessionFollowUp = undefined
-      }
+      this.followUps.stageMetadata(state, changes, plan, active instanceof Session ? active.activeRequestId : undefined)
       if ('completed' in patch) changes.completedAt = patch.completed ? new Date().toISOString() : undefined
       const currentTopic = sessionTopic(state)
       if ('topic' in patch && patch.topic !== currentTopic) changes.topic = parseSessionName(patch.topic as string)
@@ -2710,7 +2656,7 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
   private removeLiveState(id: string) {
     this.tasks.replaceBinding(id, this.sessionStates[id]?.task, undefined)
     this.pendingArchives.delete(id)
-    delete this.sessionStates[id]
+    this.links.remove(id)
   }
 
   private retirementProtected(state: SessionState): boolean {
@@ -2906,11 +2852,6 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
     await this.store.deleteState(sessionId)
 
     // Remove from in-memory cache
-    if (state.teamParentSessionId) {
-      const ids = this.teamIds.get(state.teamParentSessionId)
-      ids?.delete(sessionId)
-      if (!ids?.size) this.teamIds.delete(state.teamParentSessionId)
-    }
     this.removeLiveState(sessionId)
     this.deps.promptCaptures?.deleteSession(sessionId)
     this.acceptedInputs.delete(sessionId)
@@ -2984,9 +2925,9 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
       if (this.sessions[sessionId] || this.deps.hasPendingExternalExecution?.(sessionId) || this.ownedCreations.get(sessionId)?.size || state.recovery
         || !['completed', 'failed', 'cancelled'].includes(state.executionStatus ?? '')
         || state.reportTo && !state.completionReported || this.tasks.pending(sessionId)
-        || this.inputs.get(sessionId) || Object.values(this.sessionStates).some(child =>
-          delegationOwner(child) === sessionId && (!['completed', 'failed', 'cancelled'].includes(child.executionStatus ?? '')
-            || child.reportTo && !child.completionReported || child.recovery))) return false
+        || this.inputs.get(sessionId) || this.links.children(sessionId).some(child =>
+          !['completed', 'failed', 'cancelled'].includes(child.executionStatus ?? '')
+            || child.reportTo && !child.completionReported || !!child.recovery)) return false
       if (this.deps.backgroundTasks.listTasks(sessionId).some(task => task.status === 'running' || task.status === 'cancelling')) return false
       await this.store.archiveState!(state)
       if (state.workdir) this.archivedWorkdirs.add(JSON.stringify([state.workdir.nodeId, state.workdir.workdirId]))
@@ -3013,21 +2954,11 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
 
   private async detailDelegates(state: SessionState) {
     const { sessionId } = state
-    // Build one request-local adjacency index instead of scanning the entire
-    // Project once per delegate. Archive children still use indexed lookups.
-    const children = new Map<string, SessionState[]>()
-    for (const item of Object.values(this.sessionStates)) {
-      const parent = delegationOwner(item)
-      if (!parent) continue
-      const siblings = children.get(parent)
-      if (siblings) siblings.push(item)
-      else children.set(parent, [item])
-    }
     const included = new Set([sessionId])
     const queue = [state]
     for (let index = 0; index < queue.length; index++) {
       const parent = queue[index]!.sessionId
-      for (const child of await this.catalog.historyChildren(parent, children.get(parent) ?? [])) {
+      for (const child of await this.catalog.historyChildren(parent)) {
         if (child.projectId === state.projectId && !included.has(child.sessionId)) { included.add(child.sessionId); queue.push(child) }
       }
     }
@@ -3041,12 +2972,11 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
     sessionId = this.resolveSessionIdentity(sessionId)
     const state = await this.readSessionState(sessionId)
     if (!state) return null
-    if (physicalId !== undefined && !Array.from({ length: state.segmentIndex + 1 }, (_, index) =>
-      physicalSessionId(state, index)).includes(physicalId)) return null
+    if (physicalId !== undefined && !ownsPhysicalSegment(state, physicalId)) return null
     const selected = physicalId ?? physicalSessionId(state)
     const context = { physicalId: selected, usedTokens: null as number | null, records: log?.usageFor(selected) }
     const deferred = view === 'heading' && (!context.records || state.segmentIndex > 0
-      || Object.values(this.sessionStates).some(child => delegationOwner(child) === sessionId)
+      || this.links.children(sessionId).length > 0
       || !!(await this.store.queryArchivedStates?.({ projectId: this.deps.projectId, parentId: sessionId, limit: 1 }))?.length)
     if (deferred && context.records) {
       for (let i = context.records.length - 1; i >= 0; i--) {
@@ -3705,7 +3635,7 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
     if (!state.statePersistence || this.sessionStates[sessionId]) {
       const previous = this.sessionStates[sessionId]
       if (previous !== state) this.tasks.replaceBinding(sessionId, previous?.task, state.task)
-      this.sessionStates[sessionId] = state
+      this.links.set(state)
     }
     this.deps.bus.emit('session.changed', { sessionId })
   }
@@ -3816,7 +3746,7 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
     }
     await this.ensureSessionDataDirectory(state)
     await this.store.saveState(sessionId, state)
-    this.sessionStates[sessionId] = state
+    this.links.set(state)
     this.deps.bus.emit('session.changed', { sessionId })
 
     return state

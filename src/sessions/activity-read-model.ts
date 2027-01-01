@@ -1,4 +1,4 @@
-import { parseSessionRecovery, type SessionRecovery } from './session-store.ts'
+import { parseSessionRecovery, type SessionRecovery } from './recovery-contract.ts'
 
 /** Complete per-session replacement, including explicit absence of optional state. */
 export interface SessionActivityReadModel {

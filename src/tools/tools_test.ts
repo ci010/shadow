@@ -135,7 +135,7 @@ test('deferred leaves expose and execute only read-only research, without wideni
 
 test('call rejects mixed operations and script waits; admission failures do not consume pending slots', async () => {
   await using deferredCalls = new DeferredCalls(new AbortController().signal)
-  const call = new CallTool(stub<SubagentTool>())
+  const call = new CallTool({ execute: async () => assert.fail('invalid or wait-only call must not delegate') })
   const ctx = { deferredCalls, toolCallName: 'call' } as ExecutionContext
   for (const args of [{}, { wait: false }, { wait: true, task: 'no' }, { wait: true, defer: true }, { task: 'x', defer: 1 }]) {
     assert.match(await call.execute(args, ctx), /^Error:/)

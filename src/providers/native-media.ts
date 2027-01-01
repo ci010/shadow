@@ -3,16 +3,7 @@ export function nativeMediaRoute(provider: string | undefined, model: string): b
   return provider === 'copilot' && model === 'gpt-6.3-astra'
 }
 
-export interface VideoSource {
-  id: string
-  path: string
-  revision?: string
-  workspace?: string
-  device: 'main' | 'child'
-  nodeId?: string
-  workdirId?: string
-  cwd?: string
-}
+export type { VideoSource } from './message-contract.ts'
 
 /** A host-bound media capability. Never construct one from prompt text or persisted paths. */
 export interface NativeMedia {

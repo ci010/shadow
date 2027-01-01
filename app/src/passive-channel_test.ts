@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { parseSessionGraph } from './folders-sidebar.ts'
 import { filterReferenceSessions, insertSessionReference } from './session-references.ts'
 import { passiveChannelId, type ChannelSource } from '../../src/channels/passive-contract.ts'
-import { mountBotUi } from './bot-ui-test-helpers.ts'
+import { mountBotUi } from '../testing/bot-ui-test-helpers.ts'
 
 const source: ChannelSource = { version: 1, projectId: 'p', platform: 'qq', connectionId: 'connection', conversationId: 'group:one', kind: 'group', name: 'Support group' }
 const id = passiveChannelId(source)

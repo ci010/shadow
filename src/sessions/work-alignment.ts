@@ -9,6 +9,7 @@ import { WorkConflict, workDefinitionSchema, workProgressSchema, workCompletionS
 import { decisionEvidenceSchema } from './decision-brief.ts'
 import type { SessionState } from './session-store.ts'
 import type { ExecutionContext } from '../tools/context.ts'
+import type { WorkToolGuard } from '../tools/registry.ts'
 import type { Tool as TypedTool, ToolResult } from '../tools/tool.ts'
 import { allowsTeamMessage } from './team-message.ts'
 import { delegationOwner } from './execution-scope.ts'
@@ -29,13 +30,7 @@ const effectResultSourceSchema = z.object({
   resultSource: decisionEvidenceSchema.omit({ quote: true }).extend({ kind: z.literal('tool') }),
 })
 
-export interface WorkToolGuard {
-  required?(sessionId: string): boolean
-  snapshot(sessionId: string): WorkStamp[]
-  prompt(sessionId: string, context?: ExecutionContext): string
-  current(stamps: WorkStamp[]): boolean
-  before(tool: Tool, args: Record<string, unknown>, context: ExecutionContext): { finish(failed: boolean, effect?: 'none' | 'returned'): string } | undefined
-}
+export type { WorkToolGuard } from '../tools/registry.ts'
 
 export interface WorkAlignmentDeps {
   state(id: string): SessionState | null | undefined

@@ -4,7 +4,7 @@ import type {
   LLMProvider,
   LLMProviderOptions,
 } from './provider.ts'
-import type { ToolDefinition } from '../tools/tool.ts'
+import type { ToolDefinition } from '../tools/tool-definition.ts'
 import type { GatewayPlugin } from '../gateway/types.ts'
 import type { ProviderSetupStatus } from './setup.ts'
 import { isReasoningEffort } from '../agent/llm-config.ts'

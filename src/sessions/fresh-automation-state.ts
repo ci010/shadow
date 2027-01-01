@@ -17,8 +17,7 @@ import { parseAutomationSessionRef } from '../cron/contracts.ts'
 import { parseWorkdirRef } from './locality.ts'
 import { parsePhysicalIdVersion } from './session-identity.ts'
 
-/** Explicitly assigned at creation; legacy automation classification never opts records in. */
-export interface FreshAutomationPolicy { version: 1; kind: 'fresh-automation'; jobId: string }
+export type { FreshAutomationPolicy } from './session-store.ts'
 
 export function validateFreshAutomationState(state: SessionState): SessionState {
   state = validateOwnership({ ...state }) as unknown as SessionState

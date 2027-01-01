@@ -1,5 +1,3 @@
-import type { DerivedWorkspaceReceipt } from '../folders/derived-workspace.ts'
-export type { DerivedWorkspaceReceipt } from '../folders/derived-workspace.ts'
 import { isExecutionIdentifier, validateWorkdirAdvertisement, type WorkdirAdvertisement } from './workdir-contracts.ts'
 
 export const DERIVED_WORKSPACE_OPERATION = 'workdir.git.derive'
@@ -12,6 +10,23 @@ export interface DerivedWorkspaceInspectResult {
   nodeId: string
   sourceWorkdirId: string
   branch: string
+}
+export interface DerivedWorkspaceReceipt {
+  backend: 'git-worktree'
+  projectId: string
+  sourceId: string
+  sourcePath: string
+  commonDir: string
+  commonIdentity: string
+  path: string
+  branch: string
+  baseBranch: string
+  baseCommit: string
+  description: string
+  workKey?: string
+  workspaceId?: string
+  /** Main-only correlation. Remote paths above are display snapshots, not Main addresses. */
+  remote?: { nodeId: string; sourceWorkdirId: string; workdirId: string; key: string }
 }
 export interface DerivedWorkspaceResult {
   version: 1

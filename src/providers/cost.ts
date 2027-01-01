@@ -1,9 +1,6 @@
-import type { LLMResponseUsage } from './provider.ts'
+import type { LLMResponseUsage, UsageCost } from './message-contract.ts'
 
-export interface UsageCost {
-  amount: number
-  currency: 'USD' | 'CNY' | 'AI_CREDITS'
-}
+export type { UsageCost } from './message-contract.ts'
 
 type Rates = readonly [input: number, cached: number, output: number, write?: number]
 /** USD per million tokens. Deliberately exact IDs; no guessed aliases. See docs/provider-cost.md. */

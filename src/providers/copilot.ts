@@ -6,7 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 // Credential persistence must not load config/store: its provider factory imports Copilot V2.
 import { createCopilotAuthStorage } from './copilot-auth-storage.ts'
 import { DEFAULT_COPILOT_MODEL } from '../config/defaults.ts'
-import type { ToolDefinition } from '../tools/tool.ts'
+import type { ToolDefinition } from '../tools/tool-definition.ts'
 import { openaiChat } from './openai-compatible.ts'
 import { openaiResponses } from './openai-responses.ts'
 import { nativeMediaRoute } from './native-media.ts'

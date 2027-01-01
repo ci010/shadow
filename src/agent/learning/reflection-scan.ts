@@ -1,6 +1,6 @@
 import { historyCoordinates } from '../../sessions/history-view.ts'
 import { continuedUserInvolvement } from '../../sessions/response-context.ts'
-import type { SessionManager } from '../../sessions/session-manager.ts'
+import type { SessionReader } from '../../sessions/ports.ts'
 import type { LearningSource } from './ledger.ts'
 
 // Five old windows, allowing up to one window of slack for a natural boundary.
@@ -28,7 +28,7 @@ export class ReflectionScan {
   rechecks = 0
   full = false
 
-  constructor(private readonly sessions: SessionManager, private readonly signal: AbortSignal, pending: LearningSource[],
+  constructor(private readonly sessions: Pick<SessionReader, 'getHistory'>, private readonly signal: AbortSignal, pending: LearningSource[],
     readonly manual = false) {
     for (const source of pending) {
       const indices = this.needed.get(key(source)) ?? new Set<number>()

@@ -1,9 +1,9 @@
-import type { SessionManager } from './session-manager.ts'
+import type { InferenceSettings } from '../agent/llm-config.ts'
 import type { SessionState } from './session-store.ts'
 
 /** buildSession folds role settings into config; omitted fields still inherit runtime defaults. */
 export function inferenceReceipt(
-  sessions: Partial<Pick<SessionManager, 'getSessionInferenceDefaults'>>,
+  sessions: { getSessionInferenceDefaults?(sessionId: string): InferenceSettings | null | undefined },
   state: SessionState | null,
 ) {
   const actual = state?.executionInference

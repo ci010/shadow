@@ -8,7 +8,7 @@ import {
   type ResponsesOutputItem,
   type ResponsesProviderState,
 } from './provider.ts'
-import type { ToolDefinition } from '../tools/tool.ts'
+import type { ToolDefinition } from '../tools/tool-definition.ts'
 
 const defaults = {
   url: 'https://synthetic.invalid/responses', apiKey: 'synthetic-key',

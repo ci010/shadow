@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { IntegrationOverviewSchema, integrationToolNames } from '../../src/channels/integration-contract.ts'
-import { mountBotUi, settleBotUi } from './bot-ui-test-helpers.ts'
+import { mountBotUi, settleBotUi } from '../testing/bot-ui-test-helpers.ts'
 
 // The retired authoring/review wizard is no longer a product entrypoint. Exercise
 // its read-only replacement with compiled Vue rendering; no browser is launched.

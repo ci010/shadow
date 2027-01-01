@@ -1,7 +1,9 @@
 import { normalizeStoredWorkdirIdentity } from '../execution/workdir-storage.ts'
 import { isAbsolute, resolve } from 'node:path'
 import { sessionWorkspacePath } from '../utils/paths.ts'
+import type { WorkdirRefV2 } from './workdir-ref.ts'
 
+export type { WorkdirRefV2 } from './workdir-ref.ts'
 export const LOCAL_NODE_ID = 'local'
 
 /** Historical storage DTO only. Execution and new writes use WorkdirRefV2. */
@@ -9,14 +11,6 @@ export interface WorkdirRefV1 {
   version: 1
   nodeId: string
   capabilityId: string
-  displayName?: string
-  displayPathSnapshot?: string
-}
-
-export interface WorkdirRefV2 {
-  version: 2
-  nodeId: string
-  workdirId: string
   displayName?: string
   displayPathSnapshot?: string
 }

@@ -20,6 +20,8 @@
     "test": "node --import tsx --test \"src/**/*_test.ts\" \"scripts/*_test.ts\" \"app/src/*_test.ts\" \"packages/**/*_test.ts\"",
     "test:update": "node --import tsx --test --test-update-snapshots \"src/**/*_test.ts\" \"scripts/*_test.ts\" \"app/src/*_test.ts\" \"packages/**/*_test.ts\"",
     "check:architecture": "node --import tsx scripts/check-architecture.ts",
+    "check:boundaries": "node --import tsx scripts/check-build-boundaries.ts",
+    "architecture:metrics": "node --import tsx scripts/architecture-metrics.ts",
     "bench:input-routing": "node --import tsx scripts/benchmark-input-routing.ts",
     "bench:bot-routing": "node --import tsx scripts/benchmark-bot-routing.ts",
     "bench:sqlite": "node --import tsx scripts/benchmark-session-sqlite.ts",

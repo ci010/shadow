@@ -1,4 +1,4 @@
-import { componentStyles } from './component-style-test-helper.ts'
+import { componentStyles } from '../testing/component-style-test-helper.ts'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'

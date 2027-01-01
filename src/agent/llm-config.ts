@@ -1,5 +1,3 @@
-import type { ModelInfo } from '../providers/provider.ts'
-
 export const CONTEXT_WINDOWS = [256000, 512000, 1000000] as const
 export type ContextWindow = typeof CONTEXT_WINDOWS[number]
 export function isContextWindow(value: unknown): value is ContextWindow {
@@ -75,8 +73,14 @@ export function resolveInferenceSettings(
   return { ...defaults, ...agentSettings, ...inferenceSettings(session) }
 }
 
-export function validateInferenceCapabilities(
-  settings: InferenceSettings, defaults: LlmRuntimeConfig, models: ModelInfo[],
+interface InferenceCapabilities {
+  id: string
+  selectable?: boolean
+  reasoningEfforts?: readonly string[]
+}
+
+export function validateInferenceCapabilities<Model extends InferenceCapabilities>(
+  settings: InferenceSettings, defaults: LlmRuntimeConfig, models: readonly Model[],
   catalogModelId = settings.model ?? defaults.model,
 ): void {
   if (settings.model === undefined && settings.reasoningEffort === undefined) return

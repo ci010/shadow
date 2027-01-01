@@ -7,7 +7,7 @@ import { WorkConflict, type WorkRecord } from '../initiatives/work-contract.ts'
 import { LOCAL_NODE_ID, localFolderWorkdirRef, type WorkdirRefV2 } from '../sessions/locality.ts'
 import type { SessionManager } from '../sessions/session-manager.ts'
 import type { SessionTurnFact, SessionInput, DeliveryReceipt } from '../sessions/input.ts'
-import type { CronJob } from './service.ts'
+import type { CronJob } from './job.ts'
 import { WORK_DISPATCH_ID, workDispatchConfigSchema, AUTOMATIC_WORK_GUIDANCE, AUTOMATIC_WORK_BOOTSTRAP_GUIDANCE, type WorkDispatchConfig, workDispatchSelectionSchema, type WorkDispatchSelection } from './work-dispatch-contract.ts'
 
 export interface WorkDispatcherDeps {

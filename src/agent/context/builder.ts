@@ -1,15 +1,16 @@
-import type { AgentPromptDraft } from './sub-override.ts'
+import type { PromptSelection, SystemPromptSection } from './prompt-contract.ts'
 import type { SessionConfig } from '../../sessions/session-store.ts'
 import type { SessionInput } from '../../sessions/input.ts'
 import type { WorkdirRefV2 } from '../../sessions/locality.ts'
-import type { AgentTypeDefinition } from '../types/types.ts'
-import type { ExecShell } from '../../tools/shell.ts'
+import type { ExecShell } from '../../execution/processes/shells.ts'
 import { resolve } from 'node:path'
 import type { ExecutionMode } from '../../sessions/execution-mode.ts'
 import type { ChannelAddress } from '../../bus/events.ts'
-import { resolvePrompt, type PromptVersion } from './prompt-version.ts'
+import { resolvePrompt } from './prompt-version.ts'
 import { assemblePromptV1, PROMPT_SEPARATOR } from './prompt-v1.ts'
 import { assemblePromptV2 } from './prompt-v2.ts'
+
+export type { SystemPromptSection } from './prompt-contract.ts'
 
 // ── Session-scoped context for system prompt building ──────────────────
 
@@ -17,7 +18,7 @@ import { assemblePromptV2 } from './prompt-v2.ts'
  * Lean context for system prompt providers — contains only session-level
  * fields, not per-message execution state.
  */
-export interface SessionPromptContext {
+export interface SessionPromptContext extends PromptSelection {
   /** Runtime prompt composition, never diagnostic or role preview. */
   runtimePrompt?: true
   projectId?: string
@@ -41,15 +42,10 @@ export interface SessionPromptContext {
   admin?: boolean
   defaultExecShell?: ExecShell
   execNodeOnly?: boolean
-  /** Resolved agent type definition (from agent-types registry) */
-  agent: AgentTypeDefinition
   /** Personal BOT deployment instructions, separate from the role definition. */
   personalBotPrompt?: string
   /** Active custom ToolSets (e.g. from BOT entry module) contributing instructions. */
   customToolSets?: ReadonlyArray<{ id: string; instruction?: string; tools?: ReadonlyArray<{ name: string; guidance?: string }> }>
-  promptVersion?: PromptVersion
-  promptDraft?: AgentPromptDraft
-  subDraft?: { revision: string; markdown: string }
   /** Native tool surface after scope/channel filters, at assembly time. */
   offeredTools?: ReadonlySet<string>
   /** Stable Work ID for shared work context (from SessionState). */
@@ -85,18 +81,6 @@ export interface SystemPromptProvider {
   getPromptSection(
     ctx: SessionPromptContext,
   ): Promise<string | null> | string | null
-}
-
-export interface SystemPromptSection {
-  name: string
-  content: string
-  characters: number
-  /** Optional source classification; mixed sections may leave kind unspecified. */
-  kind?: 'information' | 'contract' | 'behavior'
-  /** Whether the text is source-authored behavior, not an in-product edit permission. */
-  editability?: 'editable' | 'fixed'
-  /** Exact separator before this segment; absent on legacy metadata. */
-  separatorBefore?: string
 }
 
 /**

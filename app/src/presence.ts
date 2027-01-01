@@ -1,6 +1,6 @@
-import type { PresenceReport } from '../../src/sessions/presence.ts'
+import type { PresenceReport } from '../../src/sessions/presence-contract.ts'
 import { apiUrl } from './api-url.ts'
-import type { DesktopPresenceApi } from '../../desktop/src/presence.ts'
+import type { DesktopPresenceApi } from '../../desktop/src/presence-contract.ts'
 
 /** A heartbeat is transport only, never evidence of actual input. */
 export function startPresence(base: string | (() => string), window: Window, document: Document,
