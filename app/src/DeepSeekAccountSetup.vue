@@ -27,7 +27,8 @@ import { createProviderSetupClient } from './provider-setup.ts'
 import UiSelect from './components/UiSelect.vue'
 
 const props = defineProps<{ apiBase: string; provider: string; name: string; editing: boolean; active?: boolean; initialModel?: string }>()
-const emit = defineEmits<{ configured: []; busy: [value: boolean] }>()
+const emit = defineEmits<{ configured: []; busy: [value: boolean]; registered: [provider: string] }>()
+let providerId = props.provider
 const model = ref(props.initialModel?.split('@')[0] || 'deepseek-v4-flash')
 const busy = ref(false)
 const message = ref('')
@@ -38,7 +39,7 @@ let generation = 0
 let disposed = false
 const client = createProviderSetupClient(hostBase(props.apiBase))
 watch(busy, value => emit('busy', value), { flush: 'sync' })
-const url = (suffix: string) => apiUrl(hostBase(props.apiBase), `/api/deepseek-account/${suffix}${suffix.includes('?') ? '&' : '?'}provider=${encodeURIComponent(props.provider)}`)
+const url = (suffix: string) => apiUrl(hostBase(props.apiBase), `/api/deepseek-account/${suffix}${suffix.includes('?') ? '&' : '?'}provider=${encodeURIComponent(providerId)}`)
 async function call(suffix: string, method = 'GET') {
   const response = await fetch(url(suffix), { method, headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(30_000), ...(method === 'DELETE' ? { keepalive: true } : {}) })
   if (!response.ok) throw new Error(t('DeepSeek Account request failed. Check service availability and third-party access, then retry.'))
@@ -64,7 +65,7 @@ async function openBrowser(event?: MouseEvent) {
 async function save() {
   busy.value = true
   try {
-    const result = await client.save({ provider: props.provider, type: 'deepseek-account', name: props.name.trim(), model: model.value })
+    const result = await client.save({ provider: providerId, type: 'deepseek-account', name: props.name.trim(), model: model.value })
     if (result.ready) emit('configured')
     else message.value = t('Sign in to DeepSeek Account before saving this connection.')
   } catch { message.value = t('Could not save the provider. Please retry.') }
@@ -92,7 +93,8 @@ async function start() {
   busy.value = true
   message.value = ''
   try {
-    await client.instance(props.provider, 'deepseek-account', props.name.trim())
+    providerId = await client.instance(providerId, 'deepseek-account', props.name.trim())
+    emit('registered', providerId)
     if (disposed || generation !== current) return
     const value = await call('login', 'POST')
     if (disposed || generation !== current) { await call(`login/${encodeURIComponent(value.loginId)}`, 'DELETE'); return }

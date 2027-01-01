@@ -65,8 +65,8 @@ export interface LoginStatus {
 const ProviderName = z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/)
 const Model = z.string().trim().min(1).max(256).refine((value) => !/[\s\x00-\x1f]/.test(value))
 const AttemptId = z.string().uuid()
-const SetupInput = z.object({
-  provider: ProviderName,
+const SetupRequest = z.object({
+  provider: ProviderName.optional(),
   type: ProviderName.optional(),
   name: z.string().trim().min(1).max(100).optional(),
   model: Model.or(z.literal('')).optional(),
@@ -78,7 +78,9 @@ const SetupInput = z.object({
       return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash
     } catch { return false }
   }).optional(),
-}).strict().refine(({ model, provider }) => {
+}).strict().refine(({ model, provider, type }) => {
+  // OAuth connections must first register an instance for their login flow.
+  if (!provider && (!type || isCopilotProviderType(type) || type === 'deepseek-account' || type === 'copilot-v1')) return false
   if (!model) return true
   const spec = parseModelSpec(model)
   return !spec.provider || spec.provider === provider
@@ -90,7 +92,8 @@ const LoginInput = z.object({
   model: Model.optional(), attemptId: AttemptId.optional(), reauthenticate: z.boolean().optional(),
   host: CopilotHost.optional(),
 }).strict()
-type SetupInput = z.infer<typeof SetupInput>
+type SetupRequest = z.infer<typeof SetupRequest>
+type SetupInput = SetupRequest & { provider: string }
 
 interface Flow {
   host?: string
@@ -118,6 +121,22 @@ interface SetupOptions {
 }
 
 const LOGIN_STATUS_TTL_MS = 10 * 60_000
+
+// Preview during API-key checks, then allocate again inside the serialized store update.
+// Keep the high-water mark even when the last connection is removed.
+function nextProviderId(raw: Record<string, unknown>, type: string, active: Config): string {
+  const prefix = isCopilotProviderType(type) ? 'copilot' : type.length > 47 ? 'custom' : type
+  const counters = z.record(z.string(), z.number().int().nonnegative()).parse(raw.providerSequences ?? {})
+  let last = Object.hasOwn(counters, prefix) ? counters[prefix] : 0
+  for (const id of [...Object.keys(raw.providers ?? {}), ...Object.keys(active.providers)]) {
+    if (!id.startsWith(`${prefix}-`)) continue
+    const suffix = id.slice(prefix.length + 1)
+    if (/^[1-9]\d*$/.test(suffix) && Number.isSafeInteger(Number(suffix))) last = Math.max(last, Number(suffix))
+  }
+  if (!Number.isSafeInteger(last + 1)) throw new Error('Provider ID range exhausted')
+  raw.providerSequences = { ...counters, [prefix]: last + 1 }
+  return ProviderName.parse(`${prefix}-${last + 1}`)
+}
 
 function changeSelection(raw: Record<string, unknown>, input: SetupInput): Record<string, unknown> {
   const providers = { ...(raw.providers as Record<string, Record<string, unknown>> ?? {}) }
@@ -347,15 +366,18 @@ export class ProviderSetup {
     }
   }
 
-  private canSaveWithoutModel(input: SetupInput): boolean {
-    return (input.type ?? providerType(this.options.getConfig(), input.provider)) === 'openrouter'
+  private canSaveWithoutModel(input: SetupRequest): boolean {
+    return (input.type ?? (input.provider && providerType(this.options.getConfig(), input.provider))) === 'openrouter'
   }
 
-  async save(input: SetupInput, signal?: AbortSignal): Promise<ProviderSetupStatus> {
+  async save(request: SetupRequest, signal?: AbortSignal): Promise<ProviderSetupStatus> {
+    const snapshot = await this.options.store.read()
+    const createType = request.provider ? undefined : request.type
+    const input = { ...request, provider: request.provider ?? nextProviderId(snapshot, ProviderName.parse(createType), this.options.getConfig()) }
     if ((input.type ?? providerType(this.options.getConfig(), input.provider)) === 'deepseek-account' && (input.apiKey || input.baseUrl)) throw new Error('Account provider endpoints and authentication are fixed')
     if (!input.model && !this.canSaveWithoutModel(input)) throw new Error('A model is required for this provider')
     this.cancelActive()
-    const raw = changeSelection(await this.options.store.read(), input)
+    const raw = changeSelection(snapshot, input)
     const candidate = ConfigSchema.parse(raw)
     const active = this.options.getConfig()
     if (candidate.providers[input.provider].apiKey === undefined) {
@@ -364,7 +386,13 @@ export class ProviderSetup {
     const combined = signal ? AbortSignal.any([signal, this.shutdown.signal]) : this.shutdown.signal
     const status = await this.check(candidate, combined, false, input.provider)
     if (!status.ready) return status
-    await this.options.store.update((current) => changeSelection(current, input), combined)
+    await this.options.store.update(current => {
+      if (!createType) return changeSelection(current, input)
+      const provider = nextProviderId(current, createType, this.options.getConfig())
+      status.provider = provider
+      if (input.model) status.model = `${parseModelSpec(input.model).model}@${provider}`
+      return changeSelection(current, { ...input, provider })
+    }, combined)
     this.invalidate()
     return status
   }
@@ -581,19 +609,21 @@ export class ProviderSetup {
       app.use('/api/provider/*', async (c, next) => { c.header('Cache-Control', 'no-store'); await next() })
       app.use('/api/auth/*', async (c, next) => { c.header('Cache-Control', 'no-store'); await next() })
       app.post('/api/provider/instances', async (c) => {
-        const input = z.object({ provider: ProviderName, type: ProviderName, name: z.string().trim().min(1).max(100) }).strict().safeParse(await c.req.json().catch(() => null))
+        const input = z.object({ provider: ProviderName.optional(), type: ProviderName, name: z.string().trim().min(1).max(100) }).strict().safeParse(await c.req.json().catch(() => null))
         if (!input.success) return c.json({ error: 'Invalid instance settings.' }, 400)
         if (input.data.type === 'copilot-v1') return c.json({ error: LEGACY_COPILOT_ERROR }, 400)
         try {
+          let provider: string | undefined
           await this.options.store.update(raw => {
+            provider = input.data.provider ?? nextProviderId(raw, input.data.type, this.options.getConfig())
             const providers = { ...(raw.providers as Record<string, Record<string, unknown>> ?? {}) }
-            const old = providers[input.data.provider]
-            if (old && (old.type ?? input.data.provider) !== input.data.type) throw new Error('Provider type cannot change')
-            providers[input.data.provider] = { ...old, type: input.data.type, name: input.data.name }
+            const old = providers[provider]
+            if (old && (old.type ?? provider) !== input.data.type) throw new Error('Provider type cannot change')
+            providers[provider] = { ...old, type: input.data.type, name: input.data.name }
             return { ...raw, providers }
           }, c.req.raw.signal)
           this.invalidate()
-          return c.json({ provider: input.data.provider })
+          return c.json({ provider })
         } catch { return c.json({ error: 'Instance could not be saved.' }, 409) }
       })
       app.get('/api/provider/configured', (c) => c.json({ providers: this.configured() }))
@@ -611,7 +641,7 @@ export class ProviderSetup {
         return c.json(await this.status(c.req.query('refresh') === 'true'))
       })
       app.post('/api/provider/setup', async (c) => {
-        const input = SetupInput.safeParse(await c.req.json().catch(() => null))
+        const input = SetupRequest.safeParse(await c.req.json().catch(() => null))
         if (!input.success || (!input.data.model && !this.canSaveWithoutModel(input.data))) return c.json({ error: 'Invalid provider settings.' }, 400)
         try { return c.json(await this.save(input.data, c.req.raw.signal)) } catch {
           return c.json({ error: 'Provider settings could not be saved or activated.' }, 500)

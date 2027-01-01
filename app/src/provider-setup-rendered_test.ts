@@ -350,8 +350,10 @@ test('adding the same provider type twice generates distinct stable instance IDs
   t.mock.method(globalThis, 'fetch', async (_url, init) => {
     const input = JSON.parse(String(init?.body))
     assert.equal(input.type, 'deepseek')
-    ids.push(input.provider)
-    return Response.json({ provider: input.provider, type: input.type, authMode: 'api-key', ready: true, hasApiKey: true, model: 'deepseek-flash' })
+    assert.equal(input.provider, undefined)
+    const provider = `deepseek-${ids.length + 1}`
+    ids.push(provider)
+    return Response.json({ provider, type: input.type, authMode: 'api-key', ready: true, hasApiKey: true, model: 'deepseek-flash' })
   })
   for (let i = 0; i < 2; i++) await t.test(`connection ${i}`, async child => {
     const view = mount(child, { apiBase: 'http://fixture.invalid', mode: 'add', status: null, excludedProviders: ['deepseek'] })
@@ -362,9 +364,7 @@ test('adding the same provider type twice generates distinct stable instance IDs
     const form = view.nodes().find(node => node.tag === 'form')!
     await (form.props.onSubmit as (event: unknown) => Promise<void>)({ preventDefault() {} })
   })
-  assert.equal(ids.length, 2)
-  assert.notEqual(ids[0], ids[1])
-  assert.match(ids[0], /^account-/)
+  assert.deepEqual(ids, ['deepseek-1', 'deepseek-2'])
 })
 
 
@@ -416,7 +416,7 @@ test('new Copilot connection registers explicit v2 before login and keeps its st
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     const body = JSON.parse(String(init?.body))
     posts.push({ url: String(url), body })
-    if (String(url).includes('/api/provider/instances')) return Response.json({ ok: true })
+    if (String(url).includes('/api/provider/instances')) return Response.json({ provider: 'copilot-1' })
     return Response.json({ loginId: body.attemptId, host: 'github.com', state: 'succeeded' })
   })
   const view = mount(t, { apiBase: 'http://fixture.invalid', mode: 'add', status: null })
@@ -427,8 +427,8 @@ test('new Copilot connection registers explicit v2 before login and keeps its st
   await view.click('Sign in with GitHub Copilot')
   assert.equal(posts.length, 2)
   assert.equal(posts[0].body.type, 'copilot-v2')
-  assert.match(String(posts[0].body.provider), /^account-.*-copilot$/)
-  assert.equal(new URL(posts[1].url).searchParams.get('provider'), posts[0].body.provider)
+  assert.equal(posts[0].body.provider, undefined)
+  assert.equal(new URL(posts[1].url).searchParams.get('provider'), 'copilot-1')
   assert.equal(posts[1].body.reauthenticate, true)
 })
 
@@ -511,7 +511,7 @@ test('DeepSeek Account tab starts an isolated browser login, opens official desk
   const opened: string[] = []
   t.mock.method(globalThis, 'fetch', async (input, init) => {
     requests.push({ url: String(input), method: init?.method ?? 'GET', body: init?.body ? JSON.parse(String(init.body)) : undefined })
-    if (String(input).includes('/api/provider/instances')) return Response.json({ ok: true })
+    if (String(input).includes('/api/provider/instances')) return Response.json({ provider: 'deepseek-account-1' })
     return Response.json({ loginId: 'synthetic-login', state: 'pending', authorizeUrl: 'https://platform.deepseek.com/dsh/authorize?id=synthetic' })
   })
   const view = mount(t, { apiBase: 'http://fixture.invalid', mode: 'add', status: null }, { openExternal: async (url: string) => { opened.push(url) } })
@@ -521,7 +521,7 @@ test('DeepSeek Account tab starts an isolated browser login, opens official desk
   await view.click('Sign in with DeepSeek Account')
   assert.equal((requests[0]?.body as { type: string }).type, 'deepseek-account')
   assert.equal((requests[0]?.body as { name: string }).name, 'DeepSeek Account')
-  assert.match(requests[1]!.url, /\/api\/deepseek-account\/login\?provider=account-/)
+  assert.match(requests[1]!.url, /\/api\/deepseek-account\/login\?provider=deepseek-account-1$/)
   assert.deepEqual(opened, ['https://platform.deepseek.com/dsh/authorize?id=synthetic'])
   assert.ok(view.nodes().some(node => node.tag === 'a' && node.props.href === opened[0]))
   await view.click('Cancel login')
@@ -577,7 +577,7 @@ for (const mode of ['add', 'setup', 'edit']) {
     assert.equal(requests[0]!.name, 'Nvidia')
     assert.equal(requests[0]!.baseUrl, 'http://localhost:1234/v1')
     assert.equal(requests[0]!.model, 'test-model')
-    if (mode === 'add') assert.match(String(requests[0]!.provider), /^account-/)
+    if (mode === 'add') assert.equal(requests[0]!.provider, undefined)
     else assert.equal(requests[0]!.provider, mode === 'edit' ? 'existing-endpoint' : 'nvidia')
   })
 }

@@ -59,7 +59,7 @@
       </div>
     </div>
 
-    <DeepSeekAccountSetup v-else-if="method === 'deepseek-account'" :api-base="apiBase" :provider="instanceId" :name="displayName" :editing="mode === 'edit'" :active="active" :initial-model="status?.model" @configured="$emit('configured')" @busy="accountBusy = $event" />
+    <DeepSeekAccountSetup v-else-if="method === 'deepseek-account'" :api-base="apiBase" :provider="instanceId" @registered="deepseekId = $event" :name="displayName" :editing="mode === 'edit'" :active="active" :initial-model="status?.model" @configured="$emit('configured')" @busy="accountBusy = $event" />
 
     <form v-else class="method-panel" @submit.prevent="saveProvider">
       <label>{{ t('Provider') }}
@@ -91,7 +91,6 @@
 <script setup lang="ts">
 import UiInput from './components/UiInput.vue'
 import { enterprisePrefix, enterpriseHostFromPrefix } from './copilot-host-input.ts'
-import { createUuid } from './uuid.ts'
 import DeepSeekAccountSetup from './DeepSeekAccountSetup.vue'
 import UiSelect from './components/UiSelect.vue'
 import { t, formatDateTime } from './i18n.ts'
@@ -146,10 +145,11 @@ const hostError = computed(() => {
     return ''
   } catch { return t('Enter only a valid enterprise subdomain prefix, such as octocat, without .ghe.com, a URL, port or path.') }
 })
-const newId = `account-${createUuid()}`
+const copilotId = ref('')
+const deepseekId = ref('')
 const instanceId = computed(() => {
   if (props.mode === 'edit') return props.status!.provider
-  if (props.mode === 'add') return method.value === 'copilot' ? `${newId}-copilot` : newId
+  if (props.mode === 'add') return method.value === 'copilot' ? copilotId.value : method.value === 'deepseek-account' ? deepseekId.value : ''
   if (method.value === 'deepseek-account') return 'deepseek-account'
   if (method.value === 'copilot') return 'copilot'
   return provider.value === 'custom' ? customProvider.value.trim().toLowerCase() : provider.value
@@ -226,7 +226,7 @@ async function saveProvider() {
   message.value = ''
   try {
     const result = await client.save({
-      provider: instanceId.value, type: props.mode === 'edit' ? props.status?.type ?? name : name,
+      provider: instanceId.value || undefined, type: props.mode === 'edit' ? props.status?.type ?? name : name,
       ...(displayName.value.trim() ? { name: displayName.value.trim() } : {}),
       ...(model.value.trim() || !openRouter.value ? { model: model.value.trim() } : {}),
       ...(apiKey.value ? { apiKey: apiKey.value } : {}),
@@ -255,7 +255,7 @@ async function startLogin() {
     if (props.mode === 'add' || (props.mode === 'setup' && displayName.value.trim())) {
       const type = props.mode !== 'add' && props.status?.provider === instanceId.value && props.status.authMode === 'copilot'
         ? props.status.type ?? 'copilot' : 'copilot-v2'
-      await client.instance(instanceId.value, type, displayName.value.trim() || 'GitHub Copilot')
+      copilotId.value = await client.instance(instanceId.value, type, displayName.value.trim() || 'GitHub Copilot')
     }
     await controller.start(undefined, normalizeCopilotHost(selectedCopilotHost.value))
   } catch (error) { message.value = error instanceof Error ? error.message : t('Could not save the provider. Please retry.') }

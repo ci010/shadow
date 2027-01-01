@@ -9,6 +9,11 @@ Default-model choices also show these labels while persisting only the qualified
 Use **Rename** to change the label without changing credentials or model references.
 API-key edits retain the existing key when the key field is left blank.
 
+When you add a connection, Main assigns a short ID such as `openai-1`,
+`openai-2` or `copilot-1`. Each prefix has its own counter, stored in the
+shared configuration (`providerSequences`). Removing a connection does not
+reset the counter. Existing IDs, including `account-…` UUIDs, are unchanged.
+
 New connections prefill an editable, required display name: GitHub Copilot,
 GitHub Copilot with the selected GHE host, the API provider's display name, or
 the custom provider name (initially `local`). The suggestion follows connection

@@ -104,7 +104,9 @@ export class AppProviderConfigStore extends ConfigStore {
     return super.update(raw => {
       const next = mutate(structuredClone(raw))
       if (!record(next) || !record(next.providers)) throw new TypeError('Provider configuration must be an object')
-      return { ...raw, providers: next.providers }
+      return { ...raw, providers: next.providers,
+        ...(next.providerSequences !== undefined ? { providerSequences: next.providerSequences } : {}),
+      }
     }, signal)
   }
 }

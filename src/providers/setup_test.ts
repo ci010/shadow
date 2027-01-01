@@ -1054,3 +1054,24 @@ test('provider status probes and caches each configured provider independently w
   assert.equal(refreshed.status, 200)
   assert.equal(requests.filter(url => url.includes('deepseek')).length, 2)
 })
+
+test('Main assigns persistent per-type IDs across concurrent adds, removal and reload', async t => {
+  const legacy = `account-${randomUUID()}`
+  const f = fixture(t, { providers: { [legacy]: { type: 'deepseek' }, 'deepseek-3': { type: 'deepseek' } } }, undefined, undefined, true)
+  async function add(app: Hono, route: string, body: Record<string, string>) {
+    const response = await app.request(`/api/provider/${route}`, { method: 'POST', body: JSON.stringify(body) })
+    assert.equal(response.status, 200)
+    return (await response.json()).provider
+  }
+  const key = { type: 'deepseek', model: 'deepseek-v4-flash', apiKey: 'synthetic-key' }
+  const ids = await Promise.all([add(f.app, 'setup', key), add(f.app, 'setup', key)])
+  assert.deepEqual(ids.sort(), ['deepseek-4', 'deepseek-5'])
+  assert.equal(await add(f.app, 'instances', { type: 'copilot-v2', name: 'Work' }), 'copilot-1')
+  await f.store.update(raw => {
+    delete (raw.providers as Record<string, unknown>)['deepseek-5']
+    return raw
+  })
+  const reloaded = fixture(t, JSON.parse(readFileSync(f.path, 'utf8')), undefined, undefined, true)
+  assert.equal(await add(reloaded.app, 'setup', key), 'deepseek-6')
+  assert.equal(reloaded.active().providers[legacy].type, 'deepseek')
+})

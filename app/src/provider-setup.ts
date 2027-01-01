@@ -20,7 +20,7 @@ export interface ProviderSetupStatus {
 }
 
 export interface ProviderSetupInput {
-  provider: string
+  provider?: string
   type?: string
   name?: string
   model?: string
@@ -247,7 +247,10 @@ export function createProviderSetupClient(apiBase: string, request: typeof fetch
   }
   return {
     async instance(provider: string, type: string, name: string) {
-      await json('/api/provider/instances', { method: 'POST', body: JSON.stringify({ provider, type, name }) })
+      const result = await json('/api/provider/instances', { method: 'POST', body: JSON.stringify({ provider: provider || undefined, type, name }) })
+      if (provider) return provider
+      if (!isRecord(result) || typeof result.provider !== 'string' || !/^[a-z][a-z0-9_-]{0,63}$/.test(result.provider)) throw new ProviderRequestError(502)
+      return result.provider
     },
     async configured(signal?: AbortSignal) {
       return parseConfiguredProviders(await json('/api/provider/configured', { signal }))
