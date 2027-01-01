@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { isDesktopObservation } from '../desktop-mcp/transport.ts'
 import { CHILD_MCP_OPERATION, MAX_CHILD_MCP_RESULT_BYTES, type ChildMcpArgs } from './child-contract.ts'
 import type { SessionTools } from '../tools/registry.ts'
 import type { ExecutionContext } from '../tools/context.ts'
@@ -57,10 +58,12 @@ export class ChildMcpTool implements Tool<ToolResult> {
     this.authorize?.(context)
     if (!this.matchesTarget(context)) return 'Error: Child MCP binding belongs to another workspace or session.'
     const desktop = this.name.startsWith('agent-desktop__')
+    if (desktop) context.assertDesktopCurrent?.()
     try {
       const output = result.parse(await request(context, { action: 'call', binding: this.binding, tool: this.info.name, args }, AbortSignal.any([context.signal, context.tools.dynamicSignal]))).result
       return desktop && typeof output === 'object' && output.isError ? completedToolFailure(output) : output
     } catch (error) {
+      if (desktop && isDesktopObservation(this.info.name)) context.signal.throwIfAborted()
       if (desktop) throw new ToolOutcomeUnknownError('Child desktop result unconfirmed. Do not replay. Inspect and reconcile on the selected device before proceeding.')
       throw error
     }

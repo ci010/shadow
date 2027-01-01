@@ -8,16 +8,19 @@ const instructions = `You are Shadow Realtime, a conversational voice assistant.
 
 /** A retry/continue must not promote voice text to a tool-capable request,
  * including after restart and a trailing provider-failure event. */
-export function isRealtimeReplay(history: readonly ChatMessage[]): boolean {
+export function lastRealtimeMode(history: readonly ChatMessage[]): 'desktop' | 'voice' | undefined {
   for (let i = history.length - 1; i >= 0; i--) {
     const message = history[i]!
-    if (!isRuntimeContextEvent(message)) return message.realtime === true
+    if (!isRuntimeContextEvent(message)) return message.realtimeDesktop ? 'desktop' : message.realtime ? 'voice' : undefined
   }
-  return false
+}
+
+export function isRealtimeReplay(history: readonly ChatMessage[]): boolean {
+  return lastRealtimeMode(history) !== undefined
 }
 
 function transcript(message: ChatMessage): string | undefined {
-  if (!message.realtime || message.tool_calls?.length) return
+  if (!message.realtime || message.realtimeDesktop || message.tool_calls?.length) return
   if (message.role === 'assistant') return typeof message.content === 'string' ? message.content : undefined
   if (message.role !== 'user' || !Array.isArray(message.content) || message.content.length !== 2) return
   const [sender, text] = message.content
@@ -51,10 +54,11 @@ export function realtimeRequest(history: readonly ChatMessage[], llm: LlmRuntime
   }
   if (!messages.length) throw new Error('Missing or oversized realtime transcript. Please speak again.')
   messages.unshift({ role: 'system', content: instructions })
-  const options: LLMProviderOptions = {
-    model: llm.model, temperature: 0, thinking: { type: 'disabled' }, maxTokens: Math.min(llm.maxTokens ?? 2048, 2048),
-  }
-  return { messages, options }
+  return { messages, options: realtimeOptions(llm) }
+}
+
+export function realtimeOptions(llm: LlmRuntimeConfig): LLMProviderOptions {
+  return { model: llm.model, temperature: 0, thinking: { type: 'disabled' }, maxTokens: Math.min(llm.maxTokens ?? 2048, 2048) }
 }
 
 export function realtimeAnswer(response: LLMResponse): string {

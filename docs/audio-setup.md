@@ -72,7 +72,51 @@ The app ships the [BSD license](../app/public/libfvad-LICENSE.txt) and
 [patent grant](../app/public/libfvad-PATENTS.txt). No package JS, CDN, external
 model download, new desktop grant or server-side Silero setup is required.
 
-### Realtime Agent (first stage: speech to text answers)
+### Desktop control: type or speak
+
+1. Choose an existing private owner Web chat with no pending work, question,
+   recovery or scheduled follow-up. Select a model with **image input**, such
+   as `deepseek-flash`. Finish changing the chat model before giving a command.
+2. Click **Desktop control** above the composer. Check the device shown and
+   choose **Enable for this chat**. This is the device of the conversation's
+   working directory, **not** necessarily the device displaying the chat.
+   Main-local workdirs use Main. A remote workdir requires its exact online
+   Child and the Child desktop source grant; there is no Main fallback.
+   LayerFS and borrowed sessions aren't supported. The official desktop MCP
+   must be installed and the OS must allow screen capture and accessibility.
+3. Type a short plain-text instruction such as “Open Calculator and check
+   that its window appeared.” No audio setup is required to type. Alternatively,
+   click **Start continuous desktop voice control**. Project-local ASR works
+   directly. For a configured loopback bridge on Main, check its destination
+   and model, then explicitly allow continuous segment uploads. The existing
+   route token pins those uploads. A bridge can itself forward audio.
+4. Speak a correction while the same desktop request is active. A correction
+   replaces outdated intent at the next safe boundary, never an approval or
+   a new queued request. Click, typing and shortcut actions require manual
+   confirmation; inspect the exact target and contents. Losing window focus
+   or receiving a question stops microphone capture, not the desktop action.
+   Click the microphone again when ready to listen. Say **stop** / **停止**
+   while listening, use **Esc** in the focused chat, or use Stop or **Turn off**.
+   These are not OS-global shortcuts. Already dispatched effects cannot be undone.
+
+Each decision uses a fresh primary screen capture, available window/control
+names and at most one pre-action comparison frame. These may include other
+applications and are sent to the selected model. Do not enable this mode with
+sensitive content visible. The conversation retains text, corrections, prompts
+for approval and action receipts, not raw observation images or trees as tool
+results. Other host logging, MCP, provider and telemetry policies still apply.
+
+The model streams validated action lines, not unrestricted tool calls. Execution
+is serial, up to four actions per round and sixteen rounds. The first release
+supports launching selected GUI apps, focusing named windows, scrolling,
+clicking and typing into named accessible controls, and selected shortcuts.
+Windows launches are limited to Calculator, Notepad and Paint; other apps such
+as Chrome must already have an open window. There is no arbitrary coordinate
+clicking, clipboard access or shell. If the target is not identifiable, switch
+to the relevant application or handle the step manually. If an effect is
+unknown, inspect the device; interrupted desktop turns are never replayed.
+
+### Realtime Agent (speech to text answers, without desktop control)
 
 In **App settings → Audio input**, enable **Show the Realtime Agent button**
 for the Project. In an existing private, ordinary owner Web conversation with

@@ -91,6 +91,7 @@ function controlledProvider() {
 }
 
 async function fixture(options: {
+  workdirLookup?: SessionManagerDeps['workdirLookup']
   projectId?: string
   storage?: 'jsonl' | 'sqlite'
   ephemeral?: boolean
@@ -130,7 +131,7 @@ async function fixture(options: {
     resolve: () => ({ name: 'fixture', description: '', prompt: '', defaultMode: options.ephemeral ? 'task' : 'session' }),
   } as unknown as SessionManagerDeps['agentTypes']
   const manager = options.manager ? new SessionManager({
-    workspace, store, bus, provider, tools, handoffManager: handoff,
+    workspace, store, bus, provider, tools, handoffManager: handoff, workdirLookup: options.workdirLookup,
     ...(options.projectId ? { projectId: options.projectId, backgroundTasks: { listTasks: () => [] } } : {}),
     sleep: { inactivityMs: options.sleepInactivityMs ?? 15 * 60_000 },
     getLlmRuntimeConfig: () => llm,
@@ -2506,19 +2507,20 @@ test('realtime channel mapping rejects other senders, groups, non-Web and non-in
     content: 'Hello', timestamp: new Date().toISOString(), realtime: true as const }
   for (const patch of [{ senderId: 'other' }, { admin: false }, { channel: 'qq' }, { isGroup: true },
     { channelAdmissionId: 'bot' }, { eventMeta: {} }, { silent: true }, { delivery: 'queue' as const },
-    { retry: true }, { content: ' /help' }, { media: ['file'] }]) {
+    { retry: true }, { content: ' /help' }, { media: ['file'] }, { realtimeDesktop: true as const }, { realtimeTarget: 'local' },
+    { realtime: undefined, realtimeDesktop: true as const, realtimeTarget: 'local' }]) {
     assert.throws(() => channelMessageInput({ ...valid, ...patch }), /realtime/)
   }
 })
 
-async function realtimeWeb(t: import('node:test').TestContext) {
+async function realtimeWeb(t: import('node:test').TestContext, authorize = () => true, workdirLookup?: SessionManagerDeps['workdirLookup']) {
   const sessionId = 'web:chat-voice'
-  const f = await fixture({ manager: true, projectId: 'one', state: { sessionId, projectId: 'one', agentType: 'general' } })
+  const f = await fixture({ manager: true, projectId: 'one', workdirLookup, state: { sessionId, projectId: 'one', agentType: 'general' } })
   f.manager.startSessionFollowUps()
   assert.equal(f.manager.followUpDiagnosis(sessionId)?.eligible, true)
   assert.equal(f.manager.followUpDiagnosis(sessionId)?.schedulerStarted, true)
   const app = new Hono()
-  const channel = new WebChannel(f.bus, { authorize: () => true, sessionManager: f.manager,
+  const channel = new WebChannel(f.bus, { authorize, sessionManager: f.manager,
     prepareSession: async () => assert.fail('realtime must not create a conversation') })
   t.after(async () => { await channel.stop(); await f.close() })
   channel.setReceiver(message => f.manager.deliver(`web:${message.chatId}`, channelMessageInput(message)))
@@ -2530,6 +2532,81 @@ async function realtimeWeb(t: import('node:test').TestContext) {
   })
   return { f, send, sessionId }
 }
+
+test('realtime desktop flags cannot fall through to ordinary messages or select a different owner or device', async t => {
+  const { f, send, sessionId } = await realtimeWeb(t)
+  const desktop = { realtimeDesktop: true, realtimeTarget: 'local' }
+  for (const extra of [{ realtimeDesktop: true }, { realtimeTarget: 'local' }, { realtimeGuide: 'old' },
+    { ...desktop, realtimeDesktop: false }, { ...desktop, realtimeTarget: ' ' }, { ...desktop, realtimeGuide: null },
+    { ...desktop, realtimeGuide: true }, { ...desktop, realtimeGuide: '' }, { ...desktop, config: {} }]) {
+    assert.equal((await send(extra)).status, 400)
+    for (const route of ['send', 'message']) {
+      assert.equal((await send({ ...extra, realtime: undefined, delivery: undefined }, route)).status, 400)
+    }
+  }
+  assert.equal((await send({ ...desktop, realtimeTarget: 'child' })).status, 403)
+  assert.equal((await send({ ...desktop, realtimeGuide: 'old' })).status, 409)
+  const state = f.manager.getSessionState(sessionId)!
+  state.workspaceRoot = 'web:other'
+  assert.equal((await send(desktop)).status, 403)
+  delete state.workspaceRoot
+  state.workdir = { version: 2, nodeId: 'layerfs', workdirId: 'layerfs:branch' }
+  assert.equal((await send({ ...desktop, realtimeTarget: 'layerfs' })).status, 403)
+  assert.deepEqual(f.accepted, [])
+})
+
+for (const target of ['local', 'child']) test(`realtime desktop ${target} correction is bound to one live request and reauthorizes`, async t => {
+  let remaining = Infinity
+  let online = true
+  const { f, send, sessionId } = await realtimeWeb(t, () => remaining-- > 0,
+    () => online ? { node: 'online', workdir: { online: true } } : { node: 'revoked' })
+  const state = f.manager.getSessionState(sessionId)!
+  if (target === 'child') state.workdir = { version: 2, nodeId: target, workdirId: 'remote-folder' }
+  const release = Promise.withResolvers<void>()
+  const seen: SessionInput[] = []
+  t.mock.method(Session.prototype as unknown as { processInput(input: SessionInput): Promise<void> }, 'processInput', async (input: SessionInput) => {
+    seen.push(input)
+    await release.promise
+  })
+  const desktop = { realtimeDesktop: true, realtimeTarget: target }
+  const response = await send(desktop)
+  assert.equal(response.status, 200)
+  const { requestId } = await response.json() as { requestId: string }
+  const guide = { ...desktop, realtimeGuide: requestId, content: 'turn left' }
+  try {
+    await waitFor(() => seen.length === 1)
+    const source = seen[0]!.source
+    assert(source.kind === 'user' && source.realtime && source.realtimeDesktop && source.realtimeTarget === target)
+    const session = f.manager.getActiveSession(sessionId) as Session
+    const guides: string[][] = []
+    session.guideRealtimeDesktop = (...args: [string, string, string]) => { guides.push(args); return guides.length === 1 }
+    assert.equal((await send(desktop)).status, 409)
+    assert.equal((await send({ ...guide, realtimeGuide: 'wrong' })).status, 409)
+    assert.equal((await send({ ...guide, chatId: 'other' })).status, 403)
+    remaining = 1
+    assert.equal((await send(guide)).status, 403)
+    remaining = Infinity
+    if (target === 'child') {
+      online = false
+      assert.equal((await send(guide)).status, 403)
+      online = true
+    }
+    const waiting = t.mock.method(f.manager.inputs, 'get', (_id: string, includePreparing?: boolean) =>
+      includePreparing ? { sessionId } : null)
+    assert.equal((await send(guide)).status, 409)
+    waiting.mock.restore()
+    const corrected = await send(guide)
+    assert.equal(corrected.status, 200)
+    assert.deepEqual(await corrected.json(), { chatId: 'chat-voice', requestId })
+    assert.deepEqual(guides, [[requestId, target, 'turn left']])
+    assert.equal((await send(guide)).status, 409)
+    assert.deepEqual(f.accepted, [requestId])
+    release.resolve()
+    await waitFor(() => session.quiescent)
+    assert.equal((await send(guide)).status, 409)
+    assert.equal(seen.length, 1)
+  } finally { release.resolve() }
+})
 
 test('realtime Web text is admitted once to an existing idle private owner mailbox, never as steering', async t => {
   const release = Promise.withResolvers<void>()
@@ -2568,6 +2645,7 @@ test('realtime Web text is admitted once to an existing idle private owner mailb
   assert(input.source.kind === 'user' && input.source.realtime && input.source.sender.admin)
   assert.equal(input.source.sender.senderId, 'web-user')
   assert.equal((await send()).status, 409)
+  assert.equal((await send({ realtimeDesktop: true, realtimeTarget: 'local', realtimeGuide: input.id })).status, 409)
   const session = f.manager.getActiveSession(sessionId) as Session
   assert.throws(() => session.dispatch(input, llm), /realtime_busy/)
   const delivery = session.webInputDelivery[0]

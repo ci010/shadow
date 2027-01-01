@@ -8,7 +8,7 @@
         <span :class="realtime ? 'i-lucide-mic-off' : 'i-lucide-radio'" class="w-5 h-5" aria-hidden="true" />
       </button>
     </HoverInfo>
-    <HoverInfo v-if="dictation === 'true' && !realtime" :text="dictationHint" v-slot="{ triggerProps }">
+    <HoverInfo v-if="!desktopKey && dictation === 'true' && !realtime" :text="dictationHint" v-slot="{ triggerProps }">
       <button v-bind="triggerProps" type="button" data-composer-microphone
         class="dictation-button" :class="{ listening: continuous }" :aria-label="dictationAction" :aria-pressed="continuous"
         :disabled="!continuous && (disabled || loading || !canRecord || phase !== 'idle' || !keyboardActive)"
@@ -16,7 +16,7 @@
         <span :class="continuous ? 'i-lucide-square' : 'i-lucide-audio-lines'" class="w-5 h-5" aria-hidden="true" />
       </button>
     </HoverInfo>
-    <HoverInfo :text="hint" :disabled="phase !== 'idle'" v-slot="{ triggerProps }">
+    <HoverInfo v-if="!desktopKey" :text="hint" :disabled="phase !== 'idle'" v-slot="{ triggerProps }">
       <button v-bind="triggerProps" type="button" data-composer-microphone
         :data-keyboard-active="!!shortcut && !recordingShortcut && visible && keyboardActive && !disabled && !loading && phase === 'idle' && canRecord"
         :data-talk-preference="preferenceKey"
@@ -30,12 +30,19 @@
       </button>
     </HoverInfo>
     <Teleport :to="feedbackTarget || 'body'" :disabled="!feedbackTarget">
-      <div v-if="phase !== 'idle' || error || notice" class="audio-feedback">
+      <div v-if="phase !== 'idle' || error || notice || consentRoute" class="audio-feedback">
+        <div v-if="consentRoute" class="desktop-consent">
+          <p>{{ t('Recordings go to {target} ({model}). This service may forward audio to a third party.', { target: status?.asr.target, model: status?.asr.model }) }}</p>
+          <p>{{ t('Speech segments will upload continuously. Transcripts can control the desktop.') }}</p>
+          <button type="button" class="btn btn-sm" data-composer-microphone @click="toggleContinuous($event, true, consentRoute)">{{ t('Allow uploads and start listening') }}</button>
+          <button type="button" class="btn btn-sm" @click="cancel">{{ t('Cancel') }}</button>
+        </div>
         <template v-if="phase !== 'idle'">
           <div class="audio-progress">
             <strong role="status" aria-live="polite">{{ phaseLabel }}</strong>
             <span v-if="phase === 'recording'" aria-hidden="true">{{ duration }}</span>
-            <span v-if="realtime">{{ t('Say “stop” or press Esc to stop listening and cancel your voice request.') }}</span>
+            <span v-if="realtime && desktopKey">{{ t('Say “stop” or press Esc to stop listening and cancel the desktop action.') }}</span>
+            <span v-else-if="realtime">{{ t('Say “stop” or press Esc to stop listening and cancel your voice request.') }}</span>
             <span v-else-if="continuous">{{ t('Esc cancels pending dictation.') }}</span>
             <span v-else-if="phase !== 'processing'">{{ swipeCancel ? t('Release to cancel') : t('Esc or swipe up on the microphone to cancel.') }}</span>
           </div>
@@ -62,9 +69,9 @@ import { AudioSignalMeter } from '../audio-signal.ts'
 import { openAudioStream } from '../audio-stream.ts'
 import { apiUrl } from '../api-url'
 import { t } from '../i18n.ts'
-const props = withDefaults(defineProps<{ disabled: boolean; realtimeAllowed?: boolean; draftOnly?: boolean; feedbackTarget?: HTMLElement; visible?: boolean; keyboardActive?: boolean; apiBase: string; draftKey: string; draftRevision?: number; sessionId?: string; navigation?: string }>(), { visible: true, keyboardActive: true })
+const props = withDefaults(defineProps<{ disabled: boolean; desktopKey?: symbol; desktopTurn?: string | null; realtimeAllowed?: boolean; draftOnly?: boolean; feedbackTarget?: HTMLElement; visible?: boolean; keyboardActive?: boolean; apiBase: string; draftKey: string; draftRevision?: number; sessionId?: string; navigation?: string }>(), { visible: true, keyboardActive: true })
 const livePool = useLiveClientPool()
-const emit = defineEmits<{ transcript: [text: string, autoSend: boolean]; realtimeText: [text: string, sessionId: string, signal: AbortSignal] }>()
+const emit = defineEmits<{ transcript: [text: string, autoSend: boolean]; realtimeText: [text: string, sessionId: string, signal: AbortSignal, desktopKey?: symbol, turn?: string | null]; desktopStop: [key: symbol, turn?: string | null] }>()
 const status = ref<AudioStatus>(), loading = ref(false), error = ref(''), notice = ref('')
 const { enabled: directSend } = useAudioAutoSend(() => props.apiBase)
 const autoSend = computed(() => !props.draftOnly && directSend.value)
@@ -88,13 +95,23 @@ const actionLabel = computed(() => canRecord.value && autoSend.value ? t(phase.v
 const { stored: dictation } = useAudioPreference(() => props.apiBase, 'dictation')
 const continuous = ref(false), realtime = ref(false)
 const { stored: realtimePreference } = useAudioPreference(() => props.apiBase, 'realtime')
+const consentRoute = ref<string>()
+const desktopRoute = computed(() => {
+  const asr = status.value?.asr
+  if (!props.desktopKey || entry.value !== 'remote-ready' || !asr?.target || !asr.model?.trim() || !asr.routeToken?.trim()) return
+  try {
+    const url = new URL(asr.target)
+    if (url.origin === asr.target && ['http:', 'https:'].includes(url.protocol)
+      && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) return asr.routeToken
+  } catch { return }
+})
 const canRealtime = computed(() => props.realtimeAllowed && props.sessionId?.startsWith('web:chat-')
-  && realtimePreference.value === 'true' && entry.value === 'local-ready')
-const realtimeAction = computed(() => realtime.value ? t('Stop Realtime Agent') : t('Start Realtime Agent · send speech as text'))
+  && (props.desktopKey || realtimePreference.value === 'true') && (entry.value === 'local-ready' || !!desktopRoute.value))
+const realtimeAction = computed(() => realtime.value ? t('Stop Realtime Agent') : props.desktopKey ? t('Start continuous desktop voice control') : t('Start Realtime Agent · send speech as text'))
 const dictationAction = computed(() => continuous.value ? t(phase.value === 'recording' ? 'Stop dictation' : 'Cancel dictation') : t('Start continuous dictation'))
 const dictationHint = computed(() => continuous.value ? dictationAction.value : !canRecord.value ? setupHint.value : entry.value === 'remote-ready'
   ? `${dictationAction.value}. ${t('Recordings go to {target} ({model}). This service may forward audio to a third party.', { target: status.value?.asr.target, model: status.value?.asr.model })}` : dictationAction.value)
-const phaseLabel = computed(() => t(phase.value === 'acquiring' ? 'Waiting for microphone…' : phase.value === 'recording' ? realtime.value ? 'Realtime Agent · sending text when idle' : continuous.value ? 'Listening · draft only' : 'Recording…' : 'Processing audio…'))
+const phaseLabel = computed(() => t(phase.value === 'acquiring' ? 'Waiting for microphone…' : phase.value === 'recording' ? realtime.value ? props.desktopKey ? 'Desktop voice control · listening' : 'Realtime Agent · sending text when idle' : continuous.value ? 'Listening · draft only' : 'Recording…' : 'Processing audio…'))
 const seconds = ref(0)
 const duration = computed(() => {
   const pad = (n: number) => String(n).padStart(2, '0')
@@ -122,7 +139,13 @@ let preparation: MicrophonePreparation | undefined
 let owner: 'click' | 'pointer' | 'keyboard' | 'side' | undefined, pendingStop = false, suppressClick = false, active = true, blockedChord = false
 let pointerId: number | undefined, clickReset: ReturnType<typeof setTimeout> | undefined
 let endDictation: (() => void) | undefined
+defineExpose({ cancel })
+function stopListening(turn?: string | null) {
+  if (props.desktopKey && realtime.value) emit('desktopStop', props.desktopKey, turn)
+  cancel()
+}
 function cancel() {
+  consentRoute.value = undefined
   endDictation = undefined; continuous.value = false; realtime.value = false
   touchY = undefined; swipeCancel.value = false
   error.value = ''; notice.value = ''
@@ -157,7 +180,7 @@ async function refresh() {
   finally { if (own === generation) loading.value = false }
 }
 async function start(kind: typeof owner) {
-  if (!active || props.disabled || phase.value !== 'idle' || !canRecord.value) return
+  if (props.desktopKey || !active || props.disabled || phase.value !== 'idle' || !canRecord.value) return
   sendOnFinish = autoSend.value
   captureRoute = entry.value === 'remote-ready' ? status.value?.asr.routeToken : undefined
   owner = kind; pendingStop = false; error.value = ''; notice.value = ''; phase.value = 'acquiring'; const own = generation
@@ -227,14 +250,21 @@ async function transcribe(wav: Blob, route: string | undefined, signal: AbortSig
   if (typeof value.text !== 'string') throw new Error(t('Invalid transcription response.'))
   return value.text
 }
-async function toggleContinuous(event: MouseEvent, live: boolean) {
-  if (continuous.value) { if (!realtime.value && endDictation) endDictation(); else cancel(); return }
+async function toggleContinuous(event: MouseEvent, live: boolean, approvedRoute?: string) {
+  if (continuous.value) { if (!realtime.value && endDictation) endDictation(); else stopListening(); return }
   if (!event.isTrusted || event.button !== 0 || (live ? !canRealtime.value : dictation.value !== 'true') || !active || !props.visible || !props.keyboardActive
     || props.disabled || loading.value || !canRecord.value || recordingShortcut.value || !document.hasFocus() || document.hidden
-    || phase.value !== 'idle' || arm || hold || !reserve()) return
+    || phase.value !== 'idle' || arm || hold) return
+  if (approvedRoute && (approvedRoute !== consentRoute.value || approvedRoute !== desktopRoute.value)) return
+  if (live && desktopRoute.value && !approvedRoute) {
+    consentRoute.value = desktopRoute.value
+    return
+  }
+  consentRoute.value = undefined
+  if (!reserve()) return
   const sessionId = props.sessionId
   realtime.value = live
-  const route = !live && entry.value === 'remote-ready' ? status.value?.asr.routeToken : undefined
+  const route = live ? approvedRoute : entry.value === 'remote-ready' ? status.value?.asr.routeToken : undefined
   const own = ++generation
   controller = new AbortController()
   const { signal } = controller
@@ -255,6 +285,7 @@ async function toggleContinuous(event: MouseEvent, live: boolean) {
     const detect = await loadDetector(signal).catch(() => { throw new Error(t('Could not load speech detection. Try manual recording.')) })
     if (own !== generation) return
     const submit = (wav: Blob) => {
+      const { desktopKey, desktopTurn } = props
       if (++queued > 3) throw new Error(live ? t('Transcription fell behind. Realtime Agent stopped.') : t('Transcription fell behind. Dictation stopped.'))
       tail = tail.then(async () => {
         if (own !== generation) return
@@ -264,8 +295,8 @@ async function toggleContinuous(event: MouseEvent, live: boolean) {
         if (!live) { inserted = true; emit('transcript', text, false); return }
         if (!canRealtime.value || !sessionId || sessionId !== props.sessionId || !props.visible || !props.keyboardActive
           || props.disabled || document.hidden || !document.hasFocus()) { cancel(); return }
-        if (/^(?:stop|停止)[。.!！?？]*$/iu.test(text)) { cancel(); return }
-        emit('realtimeText', text, sessionId, signal)
+        if (/^(?:stop|停止)[。.!！?？]*$/iu.test(text)) { stopListening(desktopTurn ?? null); return }
+        emit('realtimeText', text, sessionId, signal, desktopKey, desktopTurn)
       }).catch(fail)
     }
     const segments = live ? new SpeechSegments(detect, submit, 'realtime') : new SpeechSegments(detect, submit)
@@ -344,7 +375,7 @@ function armShortcut(kind: 'keyboard' | 'side') {
     void start(kind)
   }, 300)
 }
-useSideHold(binding => active && props.visible && props.keyboardActive && !recordingShortcut.value && mouse.value === binding,
+useSideHold(binding => !props.desktopKey && active && props.visible && props.keyboardActive && !recordingShortcut.value && mouse.value === binding,
   () => {
     if (props.disabled || phase.value !== 'idle' || arm || hold || loading.value || !canRecord.value || !reserve()) return
     armShortcut('side')
@@ -359,6 +390,7 @@ function keyDown(e: KeyboardEvent) {
   if (!active || props.visible === false || props.keyboardActive === false || typeof document === 'undefined' || !document.hasFocus() || document.hidden) return
   if (recordingShortcut.value) return
   if (e.key === 'Escape') { cancel(); return }
+  if (props.desktopKey) return
   const binding = shortcut.value
   if (!binding || mouse.value) return
   const chord = talkChord(e)
@@ -392,7 +424,7 @@ function visibility() { if (document.hidden) cancel() }
 // propagation. Only the bubble listener may start a new hold.
 function interruptHold(e: Event) {
   if (realtime.value && (e as KeyboardEvent).key === 'Escape') {
-    e.preventDefault(); e.stopImmediatePropagation(); cancel(); return
+    e.preventDefault(); e.stopImmediatePropagation(); stopListening(); return
   }
   if (mouse.value) {
     if ((arm || owner === 'side') && (e as KeyboardEvent).key === 'Escape') cancel()
@@ -431,16 +463,17 @@ watch(() => [props.draftKey, props.draftRevision, props.sessionId], () => { canc
 // Never continue capture or deliver a result across a service change.
 let lastRoute: string | undefined
 watch(status, value => {
-  const route = value?.asr.ready ? value.asr.routeToken ?? value.asr.route : 'setup'
-  if (lastRoute !== undefined && lastRoute !== route && (phase.value !== 'idle' || arm || hold)) cancel()
+  const route = value?.asr.ready ? JSON.stringify([value.asr.route, value.asr.routeToken, value.asr.target, value.asr.model]) : 'setup'
+  if (lastRoute !== undefined && lastRoute !== route && (phase.value !== 'idle' || arm || hold || consentRoute.value)) cancel()
   lastRoute = route
 }, { flush: 'sync' })
+watch(() => props.desktopKey, cancel, { flush: 'sync' })
 watch(() => props.disabled, value => { if (value) cancel() })
 watch(() => props.visible, value => { if (!value) { cancel(); releaseCapability() } else activateCapability() })
 watch(() => props.keyboardActive, value => { if (value === false && (continuous.value || owner === 'keyboard' || owner === 'side' || arm)) cancel() })
 watch([() => props.navigation, recordingShortcut], () => { if (continuous.value) cancel() }, { flush: 'sync' })
 watch(dictation, () => { if (continuous.value && !realtime.value) cancel() }, { flush: 'sync' })
-watch(canRealtime, allowed => { if (!allowed && realtime.value) cancel() }, { flush: 'sync' })
+watch(canRealtime, allowed => { if (!allowed && (realtime.value || consentRoute.value)) cancel() }, { flush: 'sync' })
 </script>
 <style scoped>
 .audio-input { display: flex; align-items: center; gap: 4px; position: relative; font-size: 12px; }

@@ -3,7 +3,7 @@ import type { Executor } from '../execution/executor.ts'
 import type { ToolBridgeFactory } from '../script-runtime/bridge.ts'
 import { cleanupTempFiles } from '../utils/paths.ts'
 import { physicalSessionId } from './session-identity.ts'
-import { assertRealtimeInput, RealtimeAdmissionError, retryMessage, sessionReplyAddress, type SessionInput, type SessionMessageInput, type SessionTurnFact } from './input.ts'
+import { assertRealtimeDesktopScope, assertRealtimeInput, hasRealtimeFlags, RealtimeAdmissionError, retryMessage, sessionReplyAddress, type SessionInput, type SessionMessageInput, type SessionTurnFact } from './input.ts'
 import { followUpPhase } from './session-follow-up.ts'
 import { isContextSizeError, type ChatMessage, type LLMProvider, type LLMProviderOptions, type LLMResponseUsage } from '../providers/provider.ts'
 import { estimateTokens } from '../utils/estimate-tokens.ts'
@@ -192,6 +192,13 @@ export class Session extends BaseSession {
     this.bus.emit('session.web-input.changed', { sessionId: this.id })
   }
 
+  protected override onRealtimeDesktopStarted(requestId: string): void {
+    this.savedWebInputs.delete(requestId)
+    if (this.webInputs.delete(requestId)) this.bus.emit('session.web-input.changed', { sessionId: this.id })
+    this.lastInference = undefined
+    this.reflectionInput = undefined
+  }
+
   protected override onUserMessageWrite(message: ChatMessage, saved: boolean, ownerInputId?: string): void {
     if (this.reflection && saved) {
       if (isImportedContext(message)) this.reflection.imported = true
@@ -302,13 +309,23 @@ export class Session extends BaseSession {
     return this.turn?.message.replyTo?.platformMessageId ?? this.turn?.message.id
   }
 
+  acceptsRealtimeGuide(requestId: string, target: string): boolean {
+    const turn = this.turn
+    const source = turn?.message.source
+    return this.accepting && !!turn && !turn.abortController.signal.aborted && this.activeRequestId === requestId
+      && source?.kind === 'user' && source.realtimeDesktop === true && source.realtimeTarget === target
+  }
+
   /** Push a message into this session's inbox or handle it mid-turn. */
   dispatch(msg: SessionInput, llm: LlmRuntimeConfig): void {
     if (!this.accepting) throw new Error(`Session ${this.id} is stopped`)
     // The waiter is cleared synchronously on dispatch, before a turn is visible.
     // Never let a realtime message enter steering, abort or buffered delivery.
-    if (msg.source.kind === 'user' && msg.source.realtime !== undefined) {
+    if (msg.source.kind === 'user' && hasRealtimeFlags(msg.source)) {
       assertRealtimeInput(this.id, msg)
+      if (msg.source.realtimeTarget) {
+        assertRealtimeDesktopScope(this.state, this.id, this.state.projectId, msg.source.realtimeTarget, this.workspace, this.workdirLookup)
+      }
       if (!this.quiescent || this.compacting || this.state.recovery) throw new RealtimeAdmissionError(409)
     }
     if (msg.kind === 'control' && msg.command.type === 'resume' && !this.quiescent) {

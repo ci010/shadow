@@ -10,7 +10,9 @@ import { withRateLimitWaiting, type RateLimitWait } from '../providers/retry.ts'
 import type { ExecutionContext } from '../tools/context.ts'
 import { DeferredCalls } from './deferred-calls.ts'
 import { withAbort } from './with-abort.ts'
-import { isRealtimeReplay, realtimeAnswer, realtimeRequest } from './realtime-agent.ts'
+import { lastRealtimeMode, realtimeAnswer, realtimeOptions, realtimeRequest } from './realtime-agent.ts'
+import { RealtimeDesktopTurn } from './realtime-desktop-turn.ts'
+import { assertRealtimeDesktopScope, assertRealtimeInput } from './input.ts'
 import { canPreviewGeneration, GenerationDraft } from './generation-preview.ts'
 import type { LlmRuntimeConfig } from '../agent/llm-config.ts'
 import { InferenceBudget } from '../agent/context/execution-budget.ts'
@@ -181,6 +183,8 @@ export abstract class BaseSession {
       // An incomplete native pair must not be treated as generic text or spilled.
       if (message.role === 'tool' && nativeHistoryCall(message.tool_call_id, message.name)) continue
       if (message.realtime) {
+        // Desktop receipts are audit-only, not calls that General can replay.
+        if (message.realtimeDesktop && (message.role === 'tool' || message.tool_calls?.length)) continue
         // Never carry a spoken command forward as a live instruction to General.
         // Keep the original rows intact for history, reconnects and retries.
         if (message.role === 'user' || message.role === 'assistant') {
@@ -436,7 +440,7 @@ export abstract class BaseSession {
         provider_state: e.role === 'assistant' ? e.provider_state : undefined,
         video_round: e.video_round,
         video_sources: e.video_sources,
-        ...(e.realtime ? { realtime: true } : {}),
+        ...(e.realtime ? { realtime: true, ...(e.realtimeDesktop ? { realtimeDesktop: true } : {}) } : {}),
         responseContext: e.role === 'assistant' ? e.responseContext : undefined,
         tool_calls: e.tool_calls,
         tool_call_id: e.tool_call_id,
@@ -514,8 +518,8 @@ export abstract class BaseSession {
     this.state.executionStatus = fact.status
     // Stopping a tool-free microphone turn is final. There is no operation to
     // recover, and a stale Continue prompt would block the next voice capture.
-    const stoppedVoice = fact.status === 'cancelled' && fact.realtime
-    if (this.state.mode === 'session' && !fact.reported && fact.status !== 'completed' && !stoppedVoice
+    const terminalRealtime = fact.realtime && (fact.status === 'cancelled' || lastRealtimeMode(this.messages) === 'desktop')
+    if (this.state.mode === 'session' && !fact.reported && fact.status !== 'completed' && !terminalRealtime
       && this.messages.some(message => message.role !== 'system')) {
       this.state.recovery = { id: fact.turnId, reason: fact.status === 'cancelled' ? 'stopped' : 'failed',
         userInvolved: this.responseContext?.userInvolved ?? false, pendingToolCalls: pendingToolCalls(this.messages).length,
@@ -666,6 +670,90 @@ export abstract class BaseSession {
       this.state.workingContext = content
     }
     await this.recordContextEvent('working-context', this.state.workingContext)
+  }
+
+  private liveDesktop?: RealtimeDesktopTurn
+  protected onRealtimeDesktopStarted(_requestId: string): void {}
+  guideRealtimeDesktop(requestId: string, target: string, text: string): boolean {
+    return this.liveDesktop?.guide(requestId, target, text) ?? false
+  }
+
+  private async runDesktopInput(input: SessionInput, context: ExecutionContext, llm: LlmRuntimeConfig): Promise<string> {
+    assertRealtimeInput(this.id, input)
+    const requestId = context.platformMessageId
+    if (input.kind !== 'message' || input.source.kind !== 'user' || !input.source.realtimeTarget || !requestId
+      || !input.source.realtimeDesktop || this.tools.boundary || !context.admin || this.liveDesktop) {
+      throw new Error('Realtime desktop requires an explicit owner request.')
+    }
+    this.onRealtimeDesktopStarted(requestId)
+    const target = input.source.realtimeTarget
+    const { signal } = context
+    const workdirId = this.state.workdir?.workdirId
+    const assertCurrent = () => {
+      signal.throwIfAborted()
+      this.tools.assertSnapshot?.()
+      assertRealtimeDesktopScope(this.state, this.id, context.projectId, target, this.workspace, this.workdirLookup)
+      if (workdirId !== this.state.workdir?.workdirId || this.messagePersistenceFailed
+        || (context.remoteWorkdir?.nodeId ?? 'local') !== target || context.layerfsWorkdir) {
+        throw new Error('Realtime desktop binding changed or history unavailable.')
+      }
+    }
+    assertCurrent()
+    if (/^deepseek-(?:v4-pro|v3[^@]*|reasoner|chat)(?:@|$)/i.test(llm.model)) {
+      throw new Error('Desktop control needs a vision model. Select deepseek-flash or another model with image input.')
+    }
+    const options = realtimeOptions(llm)
+    const budget = new InferenceBudget(this.tools.inferenceRequestLimit)
+    const responseContext = this.responseContext
+    const address = { channel: context.channel, chatId: context.chatId, replyTo: requestId }
+    const marker = { realtime: true, realtimeDesktop: true } as const
+    let usage: LLMResponseUsage | undefined
+    const turn = new RealtimeDesktopTurn({
+      context: { ...context, ...options, signal, offeredToolNames: ['ask', 'invoke_tool'] }, target, goal: input.content, assertCurrent,
+      infer: async messages => {
+        budget.take()
+        const response = await withAbort(withRateLimitWaiting(wait => {
+          this.providerWaiting = wait
+          this.activityChanged()
+          this.bus.emit('session.provider.waiting', { sessionId: this.id, wait })
+        }, () => this.provider.chat(messages, [], { ...options, signal })), signal)
+        assertCurrent()
+        usage = response.usage
+        return response
+      },
+      recordGuidance: async text => {
+        const guide = buildTextInputMessage({ ...input, content: text })
+        await this.persistMessages(llm, { ...guide, ...marker })
+        if (this.messagePersistenceFailed) throw new Error('Failed to save desktop guidance.')
+      },
+      started: (id, name, args) => {
+        this.onToolPhaseStart()
+        this.emitOutbound({ ...address, event: 'tool_call', toolName: name, toolCallId: id,
+          toolCall: { name, arguments: args }, content: name, done: false })
+      },
+      settled: async (id, name, args, summary) => {
+        try {
+          // Persist only a closed, audit-only pair. A crash must never turn
+          // a streamed desktop operation into a resumable general tool call.
+          await this.persistMessages(llm, { ...marker, role: 'assistant', content: null, responseContext,
+            tool_calls: [{ id, type: 'function', function: { name, arguments: JSON.stringify(args) } }] },
+          { ...marker, role: 'tool', name, tool_call_id: id, content: summary })
+          if (this.messagePersistenceFailed) throw new Error('Failed to save desktop result. Do not replay.')
+          this.emitOutbound({ ...address, event: 'tool_result', toolName: name, toolCallId: id, content: summary, done: false })
+        } finally { this.onToolPhaseEnd() }
+      },
+    })
+    this.liveDesktop = turn
+    let content: string
+    try { content = realtimeAnswer({ content: await turn.run(), toolCalls: [] }) }
+    finally { this.liveDesktop = undefined }
+    assertCurrent()
+    const assistant: ChatMessage = { ...marker, role: 'assistant', content, usage, responseContext }
+    await this.persistMessages(llm, assistant)
+    assertCurrent()
+    this.emitOutbound({ ...address, event: 'response', content, usage, responseContext, done: true }, signal)
+    this.acceptedReplyAt = this.savedAssistantTimes.get(assistant)
+    return content
   }
 
   /** Independent single-decision voice runtime. It shares turn settlement,
@@ -1578,8 +1666,9 @@ export abstract class BaseSession {
       queryId,
     }
     this.providerFailure = undefined
-    const realtime = input.kind === 'control' ? isRealtimeReplay(this.messages)
-      : input.source.kind === 'user' && input.source.realtime === true
+    const replay = input.kind === 'control' ? lastRealtimeMode(this.messages) : undefined
+    const realtime = !!replay || (input.source.kind === 'user' && input.source.realtime === true)
+    const desktop = input.kind === 'message' && input.source.kind === 'user' && input.source.realtimeDesktop === true
     const fact: SessionTurnFact = {
       ...(realtime ? { realtime: true } : {}),
       sessionId: this.id,
@@ -1680,7 +1769,8 @@ export abstract class BaseSession {
         })))
         await this.ensureWorkingContext(msg.admin === true)
         const message = await this.buildInputMessage(input, messageWorkdir)
-        if (input.source.kind === 'user' && input.source.realtime) message.realtime = true
+        if (realtime) message.realtime = true
+        if (desktop) message.realtimeDesktop = true
         if (isRecordedChannelInput(input)) {
           // Normal append/compaction/image preparation, but persist admission
           // as an event: the platform message already has one durable receipt.
@@ -1712,7 +1802,8 @@ export abstract class BaseSession {
         } else this.notifyInputPersisted(input)
       }
 
-      if (realtime) {
+      if (replay === 'desktop') throw new Error('Desktop actions cannot be replayed. Check the screen and give a fresh instruction.')
+      if (realtime && !desktop) {
         fact.content = await this.runRealtime(llm, signal, queryId, msg)
         return fact
       }
@@ -1768,7 +1859,8 @@ export abstract class BaseSession {
       }
 
       signal.throwIfAborted()
-      fact.content = await this.runLlmLoop(executionContext, llm, signal, queryId, kickoff, followUpPhase(input.source), fact)
+      fact.content = desktop ? await this.runDesktopInput(input, executionContext, llm)
+        : await this.runLlmLoop(executionContext, llm, signal, queryId, kickoff, followUpPhase(input.source), fact)
     } catch (err) {
       if ((kickoff || workNotice) && !started) throw err
       if (signal.aborted || (err instanceof Error && err.name === 'AbortError')) {

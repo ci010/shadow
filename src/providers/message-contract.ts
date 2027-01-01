@@ -151,8 +151,9 @@ export interface ChatMessage {
   provider_state?: ResponsesProviderState
   /** Timestamp from session log. Only present on messages loaded from history. */
   timestamp?: string
-  /** Local text-only voice turn marker; never sent to a provider. */
+  /** Local realtime markers, never sent to a provider. Desktop turns are never replayable. */
   realtime?: true
+  realtimeDesktop?: true
   /** Local conversational display provenance; never sent as a provider message field. */
   responseContext?: import('../sessions/response-context-contract.ts').ResponseContext
 }

@@ -28,7 +28,8 @@ export function historyMessage(parsed: Record<string, unknown>): ChatMessage | u
     const msg: ChatMessage = {
       role: event.role,
       content: event.content,
-      ...(event.realtime === true && (event.role === 'user' || event.role === 'assistant') ? { realtime: true } : {}),
+      ...(event.realtime === true && (event.role === 'user' || event.role === 'assistant' || event.role === 'tool')
+        ? { realtime: true, ...(event.realtimeDesktop === true ? { realtimeDesktop: true } : {}) } : {}),
       reasoning_content: event.reasoning_content,
       reasoning_text: event.reasoning_text,
       provider_state: event.role === 'assistant'

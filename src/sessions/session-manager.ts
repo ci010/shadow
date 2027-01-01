@@ -108,6 +108,9 @@ import type { WorkRecord } from '../initiatives/work-contract.ts'
 import type { ToolBridgeFactory } from '../script-runtime/bridge.ts'
 import {
   assertRealtimeInput,
+  assertRealtimeDesktopScope,
+  hasRealtimeFlags,
+  validRealtimeId,
   RealtimeAdmissionError,
   realtimeDestination,
   channelMessageInput,
@@ -1275,10 +1278,37 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
   setAutomaticWorkAdmission(handler: WorkAdmission, reconciled?: (entry: WorkKickoff, inspectReason?: string) => Promise<void>): void {
     this.workInbox.setAutomaticWorkAdmission(handler, reconciled)
   }
+  assertRealtimeDesktopTarget(sessionId: string, target: string): void {
+    if (this.stopped || this.deleting.has(sessionId) || this.resolveSessionIdentity(sessionId) !== sessionId
+      || this.isManagedConversation(sessionId) || this.deps.conversationPolicies?.personal?.(sessionId)) throw new RealtimeAdmissionError(403)
+    try {
+      this.assertFolderAccess(sessionId)
+      this.assertHistoryWritable(sessionId)
+    } catch { throw new RealtimeAdmissionError(403) }
+    assertRealtimeDesktopScope(this.sessionStates[sessionId], sessionId, this.projectId, target, this.workspace, this.workdirLookup)
+  }
+
+  /** Validate the Web principal as usual, but never deliver the guide to the mailbox. */
+  guideRealtimeDesktop(sessionId: string, input: SessionInput): void {
+    assertRealtimeInput(sessionId, input)
+    if (input.kind !== 'message' || input.source.kind !== 'user' || !input.source.realtimeDesktop
+      || !input.source.realtimeTarget || !validRealtimeId(input.id)) throw new RealtimeAdmissionError(400)
+    const release = this.acquireFolderAccess()
+    try {
+      this.authorizeConversationInput(sessionId, input)
+      this.assertRealtimeDesktopTarget(sessionId, input.source.realtimeTarget)
+      const session = this.sessions[sessionId]
+      if (!(session instanceof Session) || !session.acceptsRealtimeGuide(input.id, input.source.realtimeTarget)
+        || this.inputs.get(sessionId, true) || !session.guideRealtimeDesktop(input.id, input.source.realtimeTarget, input.content)) {
+        throw new RealtimeAdmissionError(409)
+      }
+    } finally { release() }
+  }
+
   /** Resolves after preparation and admission, never after model completion. */
   deliver(sessionId: string, input: SessionInput, llm?: LlmRuntimeConfig): Promise<DeliveryReceipt> {
     sessionId = this.resolveSessionIdentity(sessionId)
-    if (input.source.kind === 'user' && input.source.realtime !== undefined) {
+    if (input.source.kind === 'user' && hasRealtimeFlags(input.source)) {
       if (!realtimeDestination(this.sessionStates[sessionId], sessionId, this.projectId)
         || this.isManagedConversation(sessionId)) return Promise.reject(new RealtimeAdmissionError(403))
       if (this.sessionStates[sessionId]?.sessionFollowUp?.dueAt || this.isSessionBusy(sessionId)) {
@@ -1326,11 +1356,15 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
         return this.acceptGroupBackground(current, { ...input, source: { kind: 'user', sender: { ...input.source.sender, admin: false } } })
       }
       const personal = this.deps.conversationPolicies?.personal?.(sessionId)
-      const realtime = input.source.kind === 'user' && input.source.realtime !== undefined
+      const realtime = input.source.kind === 'user' && hasRealtimeFlags(input.source)
       const checkRealtime = () => {
         assertRealtimeInput(sessionId, input)
         if (personal || !realtimeDestination(this.sessionStates[sessionId], sessionId, this.projectId)
           || this.isManagedConversation(sessionId)) throw new RealtimeAdmissionError(403)
+        if (input.source.kind === 'user' && input.source.realtimeTarget) {
+          this.assertRealtimeDesktopTarget(sessionId, input.source.realtimeTarget)
+          if (this.inputs.get(sessionId, true)) throw new RealtimeAdmissionError(409)
+        }
         // Already inside this input's preparation lock. Only other work is busy.
         // A pending General wake owns its continuation; voice must not supersede it.
         if (this.hasSessionWork(sessionId) || this.sessionStates[sessionId]?.sessionFollowUp?.dueAt) {

@@ -8,7 +8,8 @@ import type { ExecutionContext } from '../tools/context.ts'
 import { ToolNoEffectError, ToolOutcomeUnknownError, type ToolResult } from '../tools/tool.ts'
 import type { SessionTools } from '../tools/registry.ts'
 import { verifyAgentDesktopAssets, agentDesktopDirectory } from '../../scripts/agent-desktop-integrity.ts'
-import { DesktopStdioTransport } from './transport.ts'
+import { DesktopStdioTransport, isDesktopObservation } from './transport.ts'
+import { fitDesktopScreenshot } from './screenshot.ts'
 
 export const DESKTOP_DESCRIPTION = 'Official agent-desktop MCP v1.2.0. Broad logged-in-user desktop access: applications, screenshots, input, clipboard and application launch within host OS permissions; NOT isolated to a bound window and NOT excluding Shadow/browser windows. Use only task-relevant content, obtain existing consequence confirmations before consequential operations, and never replay an unknown outcome. Source initialization only discovers official tools. Guide: v:skills/computer-use.'
 
@@ -77,6 +78,7 @@ export class DesktopConnection extends McpConnection {
   }
   override async callToolInContext(name: string, args: Record<string, unknown>, context: ExecutionContext): Promise<ToolResult> {
     const authorize = () => {
+      context.assertDesktopCurrent?.()
       this.validateContext(context)
       if (!context.tools.canUseDynamic(`${this.config.name}__${name}`)) throw new ToolNoEffectError('Desktop tool is unavailable for this role')
     }
@@ -88,17 +90,23 @@ export class DesktopConnection extends McpConnection {
     return this.runTool(name, args, signal)
   }
   private async runTool(name: string, args: Record<string, unknown>, signal: AbortSignal, authorize: () => void = () => {}): Promise<ToolResult> {
-    return this.gate.run(signal, async () => {
+    const result = await this.gate.run(signal, async () => {
       authorize() // Revalidate after queue wait, before any dispatch/unknown marking.
       const before = this.desktopTransport?.dispatched ?? 0
       const audit = (event: string) => console.info('[desktop-mcp]', JSON.stringify({ event,
         generation: this.config.env?.AGENT_DESKTOP_AGENT_ID, tool: name }))
       audit('admitted')
+      const dispatchSignal = AbortSignal.any([signal, AbortSignal.timeout(60_000)])
       try {
-        const result = await super.callTool(name, args, AbortSignal.any([signal, AbortSignal.timeout(60_000)]))
+        const result = await super.callTool(name, args, dispatchSignal)
         audit('completed')
         return result
       } catch (error) {
+        if (dispatchSignal.aborted && isDesktopObservation(name)) {
+          this.gate.assertReady() // A concurrent transport failure still wins.
+          audit('observation-cancelled')
+          throw dispatchSignal.reason
+        }
         if ((this.desktopTransport?.dispatched ?? 0) > before) {
           audit('outcome-unknown-device-blocked')
           this.gate.block('A dispatched desktop action has no confirmed result')
@@ -108,6 +116,9 @@ export class DesktopConnection extends McpConnection {
         throw error
       }
     })
+    // Encoding is not desktop activity. A cancelled/failed conversion after a
+    // confirmed response must not block the device or hold the dispatch gate.
+    return name === 'desktop_screenshot' ? fitDesktopScreenshot(result, signal) : result
   }
 }
 

@@ -19,6 +19,8 @@ export interface ResolvedToolTarget {
 }
 
 export interface ExecutionContext extends MessageContext {
+  /** Host-only freshness guard immediately before dispatching a streamed action. */
+  assertDesktopCurrent?: () => void
   /** Explicit Main-private Web upload lookup, independent of a workspace target. */
   resolveMediaUpload?: (name: string) => Promise<string | null>
   /** Only a successful direct read can publish a video source on its result. */

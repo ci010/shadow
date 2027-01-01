@@ -3,6 +3,8 @@ import { channelAddressFromSessionId, type ChannelAddress } from '../bus/events.
 import type { CommandReceipt } from '../slash-commands/receipt.ts'
 import type { SessionState } from './session-store.ts'
 import { isOwnerSession } from './owner-policy.ts'
+import { managedSessionWorkdirRef, resolveSessionLocations, type WorkdirLookup } from './locality.ts'
+import { isManagedWorkdir, managedSessionWorkdirId } from '../execution/managed-workdir.ts'
 
 /** Execution authority is not human approval. Only host-owned durable Web
  * identity may supply the missing principal on an event or session continuation.
@@ -25,6 +27,16 @@ export interface UserInputSource {
   kind: 'user'
   sender: MessageContext
   realtime?: true
+  realtimeDesktop?: true
+  realtimeTarget?: string
+}
+
+export function hasRealtimeFlags(value: Pick<UserInputSource, 'realtime' | 'realtimeDesktop' | 'realtimeTarget'>): boolean {
+  return value.realtime !== undefined || value.realtimeDesktop !== undefined || value.realtimeTarget !== undefined
+}
+
+export function validRealtimeId(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && !/\s/.test(value)
 }
 
 export class RealtimeAdmissionError extends Error {
@@ -41,9 +53,26 @@ export function realtimeDestination(state: SessionState | null | undefined, id: 
     && !state.parentToolCallId && !state.task && !state.reportTo && !state.decisionOwnerSessionId
 }
 
+export function assertRealtimeDesktopScope(state: SessionState | undefined, id: string, projectId: string | undefined,
+  target: string, workspace: string, lookup?: WorkdirLookup): void {
+  if (!state || !projectId || !realtimeDestination(state, id, projectId) || !validRealtimeId(target)
+    || (state.workspaceRoot !== undefined && state.workspaceRoot !== id)) throw new RealtimeAdmissionError(403)
+  let resolved
+  try { resolved = resolveSessionLocations(workspace, state, undefined, lookup).workdir }
+  catch { throw new RealtimeAdmissionError(403) }
+  if (!resolved.available || resolved.locality === 'layerfs' || resolved.workdir.nodeId !== target) throw new RealtimeAdmissionError(403)
+  const { workdirId } = resolved.workdir
+  if ((workdirId.startsWith('managed-session-v1:') && (resolved.locality !== 'local' || workdirId !== managedSessionWorkdirRef(id).workdirId))
+    || (isManagedWorkdir(workdirId) && (resolved.locality !== 'remote' || workdirId !== managedSessionWorkdirId(projectId, id)))) {
+    throw new RealtimeAdmissionError(403)
+  }
+}
+
 export function assertRealtimeInput(id: string, input: SessionInput): void {
   if (input.source.kind !== 'user' || input.source.realtime !== true) throw new RealtimeAdmissionError(400)
-  const { sender } = input.source
+  const { sender, realtimeDesktop, realtimeTarget } = input.source
+  if ((realtimeDesktop !== undefined || realtimeTarget !== undefined)
+    && (realtimeDesktop !== true || !validRealtimeId(realtimeTarget))) throw new RealtimeAdmissionError(400)
   if (sender.channel !== 'web' || sender.admin !== true || sender.senderId !== 'web-user' || sender.isGroup
     || sender.channelAddress || sender.channelAdmissionId || sender.channelLocation || sender.displayMetadata
     || !sender.chatId.trim() || `web:${sender.chatId}` !== id || input.replyTo?.channel !== 'web'
@@ -197,7 +226,11 @@ export function channelMessageInput(message: InboundMessage): SessionInput {
   const envelope: InputEnvelope = {
     id: message.messageId,
     timestamp: message.timestamp,
-    source: { kind: 'user', sender, ...(message.realtime === true ? { realtime: true } : {}) },
+    source: {
+      kind: 'user', sender, ...(message.realtime === true ? { realtime: true } : {}),
+      ...(message.realtimeDesktop !== undefined ? { realtimeDesktop: message.realtimeDesktop } : {}),
+      ...(message.realtimeTarget !== undefined ? { realtimeTarget: message.realtimeTarget } : {}),
+    },
     replyTo: {
       ...(message.channelAddress ? { channelAddress: message.channelAddress } : {}),
       channel: message.channel,
@@ -220,7 +253,7 @@ export function channelMessageInput(message: InboundMessage): SessionInput {
       media: message.media,
       policy: message.silent ? 'silent' : message.delivery ?? 'interactive',
     }
-  if (message.realtime !== undefined) {
+  if (hasRealtimeFlags(message)) {
     if (message.eventMeta !== undefined || message.retry !== undefined || message.silent !== undefined) {
       throw new RealtimeAdmissionError(400)
     }

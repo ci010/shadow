@@ -211,6 +211,10 @@ export class Tools {
       if (
         !context.javascriptInvocation && text.length > this.truncationThreshold &&
         !EXEMPT_TOOLS.has(name) && !tool.preserveOutput &&
+        // Realtime parses the structured tree before reducing it to a bounded
+        // list of named controls. A text preview is not valid JSON or a target.
+        !(context.assertDesktopCurrent && text.length <= 1_048_576 &&
+          (name === 'agent-desktop__desktop_snapshot' || name === 'agent-desktop__desktop_list_windows')) &&
         !(name === 'search' && (
           (args.handler === 'grep' || args.handler === 'glob') && typeof args.path === 'string' && isVirtualPath(args.path) ||
           args.handler === 'glob' && args.path === undefined && typeof args.query === 'string' && isVirtualPath(args.query) ||

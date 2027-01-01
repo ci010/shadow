@@ -3,6 +3,12 @@ import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { randomBytes } from 'node:crypto'
+import sharp from 'sharp'
+import { ChildMcpService, CHILD_MCP_OPERATION } from '../mcp/child-service.ts'
+import { MAX_CHILD_MCP_RESULT_BYTES } from '../mcp/child-contract.ts'
+import { MAX_IMAGE_BYTES, validatedImageFromDataUrl } from '../utils/image-input.ts'
+import { fitDesktopScreenshot } from './screenshot.ts'
 import { DesktopConnection, DesktopDeviceGate, managedDesktopSource } from './service.ts'
 import { McpConnection } from '../mcp/client.ts'
 import { Tools, SessionTools } from '../tools/registry.ts'
@@ -16,7 +22,11 @@ rl.on('line',line=>{ const m=JSON.parse(line);
  if(m.method==='tools/call')require('node:fs').writeFileSync(process.env.SHADOW_FAKE_CALL_LOG,JSON.stringify({id:m.id}));
  if(m.method==='notifications/cancelled')require('node:fs').appendFileSync(process.env.SHADOW_FAKE_CANCEL_LOG,JSON.stringify(m.params)+'\\n');
  if(m.method==='initialize')reply(m.id,{protocolVersion:m.params.protocolVersion,capabilities:{tools:{}},serverInfo:{name:'fake-official',version:'1.2.0'}});
- if(m.method==='tools/list')reply(m.id,{tools:[{name:'desktop',description:'official schema',inputSchema:{type:'object',properties:{mode:{type:'string'}},required:['mode'],additionalProperties:false}}]});
+ if(m.method==='tools/list')reply(m.id,{tools:['desktop','desktop_screenshot'].map(name=>({name,description:'official schema',inputSchema:{type:'object',properties:{mode:{type:'string'}},required:['mode'],additionalProperties:false}}))});
+ if(m.method==='tools/call'&&m.params.arguments.mode==='png'){
+   const data=require('node:fs').readFileSync(process.env.SHADOW_FAKE_CALL_LOG+'.png').toString('base64');
+   reply(m.id,{content:[{type:'text',text:'屏幕:'+data},{type:'image',mimeType:'image/png',data}],structuredContent:{screen:0,data}});
+ }
  if(m.method==='tools/call'&&m.params.arguments.mode==='ok')reply(m.id,{content:[{type:'text',text:'literal\\\\ntext'},{type:'image',mimeType:'image/png',data:'aW1n'}],structuredContent:{nested:{unchanged:true}}});
  if(m.method==='tools/call'&&m.params.arguments.mode==='crash')process.exit(2);
  if(m.method==='tools/call'&&m.params.arguments.mode==='malformed')console.log('{invalid-json');
@@ -138,4 +148,100 @@ test('authority revoked while queued is rechecked before dispatch without poison
   await assert.rejects(pending, /authority revoked/)
   assert.equal(dispatches, 0)
   gate.assertReady()
+})
+
+for (const name of ['desktop_screenshot', 'desktop_snapshot', 'desktop_list_windows']) {
+  test(`${name} signal cancellation retires only that observation; same binding remains usable`, async t => {
+    const { conn, gate, root } = await fixture(t)
+    const signal = AbortSignal.timeout(100)
+    await assert.rejects(conn.callTool(name, { mode: 'hang' }, signal), error => error === signal.reason)
+    await conn.callTool('desktop', { mode: 'ok' })
+    assert.ok(JSON.parse(await readFile(join(root, 'cancel.json'), 'utf8')).requestId !== undefined)
+    await conn.disconnect()
+    gate.assertReady()
+  })
+}
+
+test('loss of an outstanding observation without cancellation still blocks the device', async t => {
+  const { conn, gate } = await fixture(t)
+  await assert.rejects(conn.callTool('desktop_snapshot', { mode: 'crash' }), ToolOutcomeUnknownError)
+  assert.throws(() => gate.assertReady(), /blocked/)
+})
+
+test('stream invalidated while waiting for the host gate never dispatches', async t => {
+  const { conn, gate, root } = await fixture(t)
+  const held = Promise.withResolvers<void>()
+  const first = gate.run(new AbortController().signal, () => held.promise)
+  let current = true, checks = 0
+  const pending = conn.callToolInContext('desktop_click', { mode: 'ok' }, { ...context(), assertDesktopCurrent() {
+    checks++
+    if (!current) throw new Error('stream stale')
+  } })
+  current = false
+  held.resolve()
+  await first
+  await assert.rejects(pending, /stream stale/)
+  assert.equal(checks, 2)
+  await assert.rejects(readFile(join(root, 'call.json')), /ENOENT/)
+  gate.assertReady()
+})
+
+test('synthetic >5 MiB PNG through stdio and Child binding fits the complete 1 MiB envelope', async t => {
+  const { conn, gate, root } = await fixture(t)
+  await conn.disconnect()
+  const width = 2160, height = 900
+  const png = await sharp(randomBytes(width * height * 3), { raw: { width, height, channels: 3 } }).png().toBuffer()
+  assert.ok(png.length > MAX_IMAGE_BYTES)
+  await writeFile(join(root, 'call.json.png'), png)
+  let authorized = true
+  const service = new ChildMcpService(async () => {
+    if (!authorized) throw new Error('grant revoked')
+    return { config: conn.config, managed: async () => ({ config: conn.config, connection: conn }) }
+  })
+  t.after(() => service.reset())
+  const run = (args: unknown) => service.execute({ version: 2, operation: CHILD_MCP_OPERATION, jobId: 'job', idempotencyKey: 'key', turnId: 'turn', nodeId: 'child', projectScope: 'project', sessionId: 'session', workdirId: 'workdir', createdAt: '', deadlineAt: '', args }, new AbortController().signal)
+  const { binding } = JSON.parse(await run({ action: 'initialize', source: 'agent-desktop' }))
+  const request = { action: 'call', binding, tool: 'desktop_screenshot', args: { mode: 'png' } }
+  authorized = false
+  await assert.rejects(run(request), /grant revoked/)
+  await assert.rejects(readFile(join(root, 'call.json')), /ENOENT/)
+  authorized = true
+  const wire = await run(request)
+  assert.ok(Buffer.byteLength(wire) <= MAX_CHILD_MCP_RESULT_BYTES)
+  const { result } = JSON.parse(wire)
+  assert.equal(result.isError, false)
+  assert.match(result.content[0].text, /^屏幕:/)
+  assert.equal(JSON.parse(result.content[2].text).structuredContent.screen, 0)
+  const preview = validatedImageFromDataUrl(result.content[1].image_url.url)
+  assert.equal(preview.mime, 'image/webp')
+  assert.ok(preview.width <= 2048 && Math.abs(preview.height - preview.width * height / width) <= 1)
+  assert.match(result.content[3].text, /2160x900/)
+  const small = await sharp(png).resize(32).png().toBuffer()
+  await writeFile(join(root, 'call.json.png'), small)
+  const unchanged = JSON.parse(await run(request)).result.content
+  assert.equal(unchanged[1].image_url.url, `data:image/png;base64,${small.toString('base64')}`)
+  assert.equal(JSON.parse(unchanged[2].text).structuredContent.data, small.toString('base64'))
+  await writeFile(join(root, 'call.json.png'), await sharp(png).extract({ left: 0, top: 0, width: 500, height: 300 }).png().toBuffer())
+  const duplicated = JSON.parse(await run(request)).result
+  assert.equal(validatedImageFromDataUrl(duplicated.content[1].image_url.url).mime, 'image/webp')
+  const unrelated = JSON.parse(await run({ ...request, tool: 'desktop' })).result
+  assert.equal(unrelated.isError, true)
+  assert.match(unrelated.content[0].text, /exceeds the transfer limit/)
+  gate.assertReady()
+})
+
+test('small screenshots stay untouched; invalid dimensions and conversion cancellation are bounded', async () => {
+  const png = await sharp({ create: { width: 20, height: 10, channels: 3, background: 'white' } }).png().toBuffer()
+  const input = () => ({ content: [{ type: 'image_url' as const, image_url: { url: 'data:image/png;base64,' + png.toString('base64') } }] })
+  const small = input()
+  const signal = new AbortController().signal
+  assert.equal(await fitDesktopScreenshot(small, signal), small)
+  const cancel = new AbortController()
+  const pending = fitDesktopScreenshot({ content: [...small.content, { type: 'text', text: small.content[0].image_url.url.repeat(9000) }] }, cancel.signal)
+  cancel.abort()
+  await assert.rejects(pending, error => error === cancel.signal.reason)
+  png.writeUInt32BE(50000, 16)
+  png.writeUInt32BE(50000, 20)
+  const invalid = await fitDesktopScreenshot(input(), signal)
+  assert.ok(typeof invalid === 'object' && invalid.isError)
 })

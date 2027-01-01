@@ -304,6 +304,7 @@ export interface StoredMessage {
   video_round?: ChatMessage['video_round']
   video_sources?: ChatMessage['video_sources']
   realtime?: true
+  realtimeDesktop?: true
   responseContext?: ChatMessage['responseContext']
   tool_calls?: ChatMessage['tool_calls']
   tool_call_id?: string

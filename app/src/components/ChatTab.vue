@@ -233,7 +233,7 @@
                 <MessageAttachments v-if="part.paths.length" :paths="part.paths" :html-canvas="msg.role === 'assistant'" :api-base="apiBase" :session-id="activeSessionId" :workdir="currentWorkdir" @preview="openImagePreview" @open="workbench?.openLinkedFile($event)" />
               </template>
               <div
-                v-if="canStartTurn && !lastTurnRealtime && isErrorMessage(msg) && idx === messages.length - 1 && !requestBusy && !currentRecovery"
+                v-if="!desktop && canStartTurn && !lastTurnRealtime && isErrorMessage(msg) && idx === messages.length - 1 && !requestBusy && !currentRecovery"
                 class="retry-row"
               >
                 <button class="btn btn-sm retry-btn" :disabled="!!providerNotice" @click="retryLastRequest"><span class="i-lucide-rotate-ccw w-3.5 h-3.5" aria-hidden="true" /> {{ t('Retry') }}</button>
@@ -420,7 +420,7 @@
               </label>
             </div>
             <button class="resume-button" :aria-label="t('Resume interrupted request')"
-              :disabled="!!providerNotice || savingSettings || pickingContext || !!currentRecovery.pendingToolCalls && acknowledgedRecoveryId !== currentRecovery.id"
+              :disabled="!!desktop || !!providerNotice || savingSettings || pickingContext || !!currentRecovery.pendingToolCalls && acknowledgedRecoveryId !== currentRecovery.id"
               @click="resumeCurrentRequest()">
               <span class="i-lucide-play w-4 h-4" aria-hidden="true" /> {{ t('Continue') }}
             </button>
@@ -438,12 +438,12 @@
           <SlashCommandMenu ref="slashMenu" :api-base="apiBase" :session-id="activeSessionId || ''"
             :text="inputText" :input="chatInput" :focused="composerFocused"
             :selection-start="composerSelection.start" :selection-end="composerSelection.end"
-            :active="paneActive && keyboardActive && composerVisible && !viewingPhysicalId && !answeringQuestion && !submissionBusy && !composerComposing && chatRouteActive"
+            :active="!desktop && paneActive && keyboardActive && composerVisible && !viewingPhysicalId && !answeringQuestion && !submissionBusy && !composerComposing && chatRouteActive"
             @complete="completeSlashCommand" />
           <SessionReferenceMenu ref="sessionReferenceMenu" :api-base="apiBase" :stages="displayedSessionStages" :project-id="projectId || liveProjectId(apiBase)" :sessions="allSessions" :session-id="activeSessionId || ''"
             :text="inputText" :input="chatInput" :focused="composerFocused"
             :selection-start="composerSelection.start" :selection-end="composerSelection.end"
-            :active="paneActive && keyboardActive && composerVisible && !viewingPhysicalId && !answeringQuestion && !submissionBusy && !composerComposing && chatRouteActive"
+            :active="!desktop && paneActive && keyboardActive && composerVisible && !viewingPhysicalId && !answeringQuestion && !submissionBusy && !composerComposing && chatRouteActive"
             @complete="completeSessionReference" />
           <input ref="attachmentInput" class="composer-file-input" type="file" :accept="remoteConversation ? remoteChatAccept : undefined" multiple @change="handleAttachmentInput" @cancel="closeAttachmentPicker">
           <div v-if="uploadProgress" class="attachment-transfer">
@@ -504,6 +504,21 @@
               <button :disabled="submissionBusy" :aria-label="t('Remove {value1}', { value1: chatContextName(item.path) })" @click="contextItems.splice(index, 1)"><span class="i-lucide-x w-3.5 h-3.5" aria-hidden="true" /></button>
             </span>
           </div>
+          <div v-if="desktop || desktopTarget" class="desktop-mode" :class="{ enabled: desktop }">
+            <button v-if="!desktop" type="button" class="btn btn-sm desktop-toggle" :aria-expanded="desktopPreview"
+              :disabled="requestBusy || submissionBusy || manualAnswerOnly || !!currentRecovery" @click="desktopPreview = !desktopPreview">
+              <span class="i-lucide-monitor w-4 h-4" aria-hidden="true" />{{ t('Desktop control') }} · {{ desktopTarget?.label }}
+            </button>
+            <template v-else>
+              <span role="status">{{ desktopValid ? t('Desktop control on') : t('Desktop target changed. Turn off and select again.') }} · {{ desktop.label }}</span>
+              <button type="button" class="btn btn-sm desktop-off" @click="disableDesktop">{{ t('Turn off') }}</button>
+              <span v-if="manualAnswerOnly">{{ t('Answer manually. Voice control is paused.') }}</span>
+            </template>
+            <template v-if="desktopPreview && desktopTarget">
+              <span>{{ t('The current model will receive screenshots and window controls and can operate this desktop. Select a vision model such as deepseek-flash.') }}</span>
+              <button type="button" class="btn btn-sm desktop-enable" :disabled="requestBusy || submissionBusy || manualAnswerOnly || !!currentRecovery" @click="enableDesktop">{{ t('Enable for this chat') }}</button>
+            </template>
+          </div>
           <ComposerEffort v-if="canStartTurn" ref="effort" :key="inlineDraftKey" :model="conversationModel" :settings="reasoningSettings"
             :inherited="inheritedReasoning" :disabled="inferenceLocked || savingSettings"
             :apply="changeReasoningSettings" />
@@ -514,7 +529,7 @@
             @preview="previewComposerImage"
             :id="domId('message-input')"
             v-model="inputText"
-            :placeholder="answeringQuestion ? t('Type your answer...') : mobileLayout ? t('Message...') : remoteConversation ? t('Ask anything about this remote workspace...') : t('Ask anything, or add files and folders for context...')"
+            :placeholder="answeringQuestion ? t('Type your answer...') : desktop ? t('Describe a desktop action in plain text…') : mobileLayout ? t('Message...') : remoteConversation ? t('Ask anything about this remote workspace...') : t('Ask anything, or add files and folders for context...')"
             :aria-label="answeringQuestion ? t('Your answer to the pending question') : t('Message')"
             :aria-describedby="answeringQuestion ? domId('reply-context') : undefined"
             :aria-expanded="!!(sessionReferenceMenu?.open || slashMenu?.open)"
@@ -535,12 +550,13 @@
             :feedback-target="composerBox" :navigation="route.fullPath" :session-id="activeSessionId || undefined"
             :visible="visible && composerVisible && chatRouteActive" :keyboard-active="keyboardActive && paneActive && !viewingPhysicalId"
             :realtime-allowed="realtimeAllowed" @realtime-text="sendRealtimeText"
+            :desktop-key="desktop?.key" :desktop-turn="desktopTurn" @desktop-stop="stopDesktop"
             :audio-base="canStartTurn ? apiBase : undefined" :draft-key="composerKey" :draft-revision="audioDraftRevision" @auto-send="sendTranscript"
-            :audio-disabled="!canStartTurn || answeringQuestion || !!remoteConversation || !!draftRemote || !!viewingPhysicalId || isExecution"
-            :hint="currentRequest?.state.stopping ? t('Stopping current request; waiting for Main...') : preparingSend ? t('Starting conversation...') : submittingMessage ? t('Sending...') : pastingFiles ? t('Reading copied files...') : queueModifier && !inlineAsk ? t('Ctrl+Enter to add to queue') : answeringQuestion ? t('Enter to answer · Shift+Enter for a new line') : imageEditsBusy.size ? t('Preparing marked image...') : attachmentDropTarget ? t('Drop files to attach') : savingSettings ? t('Saving conversation settings...') : pickingContext ? t('Choosing context...') : sessionStage === 'rate-limit' ? t('Waiting for model rate limit (automatic retry)') : requestBusy ? t('Enter for guidance · Ctrl+Enter to queue') : t('Enter to send · Ctrl+Enter to queue')">
+            :audio-disabled="!canStartTurn || manualAnswerOnly || (desktop ? !desktopValid : !!remoteConversation || !!draftRemote) || !!viewingPhysicalId || isExecution"
+            :hint="currentRequest?.state.stopping ? t('Stopping current request; waiting for Main...') : preparingSend ? t('Starting conversation...') : submittingMessage ? t('Sending...') : pastingFiles ? t('Reading copied files...') : desktop && !answeringQuestion ? t('Plain text only · Esc to stop') : queueModifier && !inlineAsk ? t('Ctrl+Enter to add to queue') : answeringQuestion ? t('Enter to answer · Shift+Enter for a new line') : imageEditsBusy.size ? t('Preparing marked image...') : attachmentDropTarget ? t('Drop files to attach') : savingSettings ? t('Saving conversation settings...') : pickingContext ? t('Choosing context...') : sessionStage === 'rate-limit' ? t('Waiting for model rate limit (automatic retry)') : requestBusy ? t('Enter for guidance · Ctrl+Enter to queue') : t('Enter to send · Ctrl+Enter to queue')">
             <template #controls>
               <button v-if="canReplyToMember && canAttachFiles" type="button" class="btn btn-sm" :disabled="submissionBusy" @click="openAttachmentPicker()">{{ t('Add file') }}</button>
-              <ComposerPopover v-if="canStartTurn" ref="composerOptions" :label="mobileLayout ? t('Message options') : t('Add attachments or context')" :sheet="mobileLayout" :title="composerPopoverTitle" :disabled="mobileLayout ? pickingContext || submissionBusy : !canOpenComposerPopover || pickingContext || submissionBusy" :width="220">
+              <ComposerPopover v-if="canStartTurn && !desktop" ref="composerOptions" :label="mobileLayout ? t('Message options') : t('Add attachments or context')" :sheet="mobileLayout" :title="composerPopoverTitle" :disabled="mobileLayout ? pickingContext || submissionBusy : !canOpenComposerPopover || pickingContext || submissionBusy" :width="220">
                 <template #trigger><span class="i-lucide-plus w-5 h-5" aria-hidden="true" /></template>
                 <template #default="{ close, open }">
                   <ComposerMedia v-if="mobileLayout && open && visible && composerVisible && chatRouteActive && canAttachFiles && !submissionBusy" :key="inlineDraftKey"
@@ -563,7 +579,7 @@
                   </div>
                 </template>
               </ComposerPopover>
-              <ModelSelector v-if="canStartTurn && !mobileLayout" :settings="reasoningSettings" :context-disabled="requestBusy" :busy="savingSettings" :usage-api-base="apiBase" @change-settings="changeReasoningSettings" />
+              <ModelSelector v-if="canStartTurn && (!mobileLayout || desktop)" :settings="reasoningSettings" :context-disabled="requestBusy" :busy="savingSettings" :usage-api-base="apiBase" @change-settings="changeReasoningSettings" />
             </template>
             <template #stop>
               <button
@@ -585,7 +601,7 @@
                 :class="{ 'composer-queue': queueModifier && !inlineAsk }"
                 :disabled="!canSend"
                 :aria-label="queueModifier && !inlineAsk ? t('Add to queue') : answeringQuestion ? t('Send answer') : t('Send message')"
-                :title="submissionBusy ? t('Sending...') : queueModifier && !inlineAsk ? t('Add to queue (Ctrl+Enter)') : answeringQuestion ? t('Send answer (Enter)') : t('Send message (Enter); Ctrl+Enter to add to queue; Shift+Enter for a new line')"
+                :title="desktop && !answeringQuestion ? undefined : submissionBusy ? t('Sending...') : queueModifier && !inlineAsk ? t('Add to queue (Ctrl+Enter)') : answeringQuestion ? t('Send answer (Enter)') : t('Send message (Enter); Ctrl+Enter to add to queue; Shift+Enter for a new line')"
                 @click="sendMessage(undefined, { queue: queueModifier || $event.ctrlKey })"
               >
                 <span :class="queueModifier && !inlineAsk ? 'i-lucide-list-plus' : answeringQuestion ? 'i-lucide-message-circle-reply' : 'i-lucide-arrow-up'" class="w-5 h-5" aria-hidden="true" />
@@ -941,6 +957,9 @@ const draftFolder = shallowRef<FolderRecord | undefined>(props.initialFolder)
 const draft = shallowRef<ReturnType<typeof createFolderChatDraft> | ReturnType<typeof createRemoteChatDraft>>(createFolderChatDraft(foldersClient, props.initialFolder))
 const draftRemote = computed(() => 'remote' in draft.value ? draft.value.remote : undefined)
 const currentWorkdir = ref<SessionDetails['workdir']>()
+const desktopPreview = ref(false)
+const desktop = shallowRef<{ key: symbol; identity: string; node: string; label: string }>()
+const desktopControl = shallowRef<ChatRequestControl>()
 const remoteConversation = computed(() => !activeSessionId.value ? !!draftRemote.value : currentWorkdir.value?.kind === 'remote')
 const conversationNodeId = computed(() => !activeSessionId.value ? draftRemote.value?.nodeId : currentWorkdir.value?.nodeId)
 const isSameMachineAsExecution = computed(() =>
@@ -986,7 +1005,7 @@ const submittingMessage = ref(false)
 const pickingContext = ref(false)
 const pastingFiles = ref(false)
 const attachmentInput = ref<HTMLInputElement>()
-const canAttachFiles = computed(() => (canStartTurn.value || canReplyToMember.value) && (!inlineAsk.value || inlineTarget.value >= 0) && (!activeSessionId.value || !!currentWorkdir.value) && typeof File === 'function' && typeof FormData === 'function')
+const canAttachFiles = computed(() => !desktop.value && (canStartTurn.value || canReplyToMember.value) && (!inlineAsk.value || inlineTarget.value >= 0) && (!activeSessionId.value || !!currentWorkdir.value) && typeof File === 'function' && typeof FormData === 'function')
 const canPickContext = computed(() => canStartTurn.value && !inlineAsk.value && (!activeSessionId.value || !!currentWorkdir.value) && isSameMachineAsExecution.value && !!window.shadowDesktop?.chatContext)
 const canOpenComposerPopover = computed(() => canAttachFiles.value || canPickContext.value)
 const composerPopoverTitle = computed(() =>
@@ -996,7 +1015,7 @@ const composerPopoverTitle = computed(() =>
     : canAttachFiles.value
     ? t('Add files, or use the local Main desktop app to attach folders')
     : t('Folder context requires the local Main desktop app'))
-const canSend = computed(() => (canStartTurn.value || canReplyToMember.value) && !mobilePreview?.value?.length && (inlineAsk.value || canReplyToMember.value
+const canSend = computed(() => (!desktop.value || answeringQuestion.value || (desktopValid.value && !requestBusy.value)) && (canStartTurn.value || canReplyToMember.value) && !mobilePreview?.value?.length && (inlineAsk.value || canReplyToMember.value
   ? (!inlineAsk.value || inlineTarget.value >= 0) && (inputText.value.trim().length > 0 || pendingAttachments.value.length > 0)
   : !awaitingAskSnapshot.value && !providerSendBlocked.value && !modelSelection?.loading.value && !modelSelection?.error.value && !isExecution.value && (!props.embedded || !!activeSession.value) && canSendChatMessage(
   inputText.value,
@@ -1218,6 +1237,7 @@ const requestBusy = computed(() => preparingSend.value || streaming.value || ses
 const showComposerSend = computed(() => !requestBusy.value || canSend.value || queueModifier.value || answeringQuestion.value)
 async function stopCurrentRequest(): Promise<void> {
   if (!selectedChatMatches.value || !requestBusy.value) return
+  if (desktop.value) composer.value?.cancelAudio()
   let control = currentRequest.value
   if ((!control || control.state.phase === 'finished') && activeSessionId.value) {
     control = createChatRequestControl(props.apiBase, () => {}, fetch, activeSessionId.value, activeRequestIds.value[activeSessionId.value])
@@ -1233,7 +1253,7 @@ function acknowledgeRecovery(event: Event, recoveryId: string): void {
 async function resumeCurrentRequest(): Promise<void> {
   const sessionId = activeSessionId.value
   const recovery = currentRecovery.value
-  if (!sessionId || !recovery || requestBusy.value || !canStartTurn.value
+  if (desktop.value || !sessionId || !recovery || requestBusy.value || !canStartTurn.value
     || savingSettings.value || pickingContext.value) return
   if (providerNotice.value) return
   const generation = sessionSelectionGeneration
@@ -1910,7 +1930,7 @@ watch(diagnosisNavigation.requested, requested => {
 type BubbleDelivery = ChatInputDelivery['status'] | 'unconfirmed'
 
 const sendNow = computed(() => {
-  if (!canStartTurn.value || !sessionReadable.value || props.automationRun) return
+  if (desktop.value || !canStartTurn.value || !sessionReadable.value || props.automationRun) return
   const sessionId = activeSessionId.value
   const apiBase = props.apiBase
   const generation = sessionSelectionGeneration
@@ -2184,7 +2204,7 @@ function isWaitingOnInline(id: string | undefined) {
 }
 function canEditAskRound(round: AskRound) { return round.status === 'waiting-user' && inlineAsk.value?.id === round.requestId }
 function followUpOptionsFor(index: number): readonly string[] | undefined {
-  if (!canStartTurn.value) return
+  if (desktop.value || !canStartTurn.value) return
   return activeFollowUpOptions(displayMessages.value, index, {
     streaming: streaming.value,
     requestBusy: requestBusy.value,
@@ -2998,7 +3018,7 @@ function attachPickedFiles(files: File[]) {
 }
 
 async function handleComposerPaste(event: ClipboardEvent): Promise<void> {
-  if (canReplyToMember.value) return // ReferenceComposer handles plain text only.
+  if (desktop.value || canReplyToMember.value) return // ReferenceComposer handles plain text only.
   if (!canQuoteSelection.value) { event.preventDefault(); return }
   const generation = sessionSelectionGeneration
   const pasteDraftKey = inlineDraftKey.value
@@ -3095,6 +3115,7 @@ async function sessionsDeleted(ids: string[]): Promise<void> {
 }
 
 function resetConversation(): void {
+  disableDesktop()
   allocatedDraftId.value = ''
   opening.value = 'loading'
   unreadBoundary.value = undefined
@@ -4230,6 +4251,7 @@ function resetStreamPresentation() {
 }
 
 function sendTranscript(text: string) {
+  if (desktop.value) return
   // Never submit staged content, commands, answers, or guidance as a side effect of dictation.
   const transcriptOnly = inputText.value === text && !pendingAttachments.value.length && !contextItems.value.length
     && !inputReferences.value.length && !selectedWorkflowReference.value && !manuallyAttachedReferences.value.length
@@ -4241,23 +4263,113 @@ function sendTranscript(text: string) {
   }
 }
 
-const realtimeAllowed = computed(() => {
+const realtimeSession = computed(() => {
   const session = activeSession.value
-  return !!session && (session.agentType ?? 'general') === 'general' && !session.createdBySessionId && !session.teamParentSessionId
+  return !!session && session.sessionId.startsWith('web:chat-') && (session.agentType ?? 'general') === 'general' && !session.createdBySessionId && !session.teamParentSessionId
     && !session.parentToolCallId && !session.automation && !session.automationReplyTo && !session.sessionKind && !session.channelSource
-    && canStartTurn.value && props.selectedOwner && !props.inspection && !props.embedded && !remoteConversation.value && !draftRemote.value
-    && paneActive.value && props.keyboardActive && conversationFocused.value && composerVisible.value && chatRouteActive.value
+    && canStartTurn.value && props.selectedOwner && !props.inspection && !props.embedded
 })
-function realtimeReady(id: string, signal: AbortSignal) {
-  return !signal.aborted && realtimeAllowed.value && id === activeSessionId.value && document.hasFocus() && !document.hidden
+const desktopTarget = computed(() => {
+  const dir = currentWorkdir.value
+  if (!realtimeSession.value || props.automationRun || !dir || dir.available === false || dir.nodeId === 'layerfs') return
+  const remote = dir.kind === 'remote'
+  // Main advertises a device UUID for display, but executes through the local workdir.
+  const node = remote ? dir.nodeId : 'local'
+  if (!node?.trim() || (remote && node === 'local')) return
+  const name = dir.nodeName?.trim() || node
+  return {
+    node, label: remote ? `Child · ${name}` : dir.nodeName ? `Main · ${name}` : 'Main',
+    identity: JSON.stringify([props.apiBase, props.projectId, route.fullPath, activeSessionId.value, dir.kind, dir.nodeId ?? node]),
+  }
+})
+const desktopValid = computed(() => !!desktop.value && desktop.value.identity === desktopTarget.value?.identity)
+const manualAnswerOnly = computed(() => !!activeAsk.value || !!inlineAsk.value || answeringQuestion.value || awaitingAskSnapshot.value)
+const realtimeAllowed = computed(() => realtimeSession.value && (desktop.value ? desktopValid.value && !manualAnswerOnly.value : !remoteConversation.value && !draftRemote.value)
+  && paneActive.value && props.keyboardActive && conversationFocused.value && composerVisible.value && chatRouteActive.value)
+function enableDesktop() {
+  if (!desktopPreview.value || !desktopTarget.value || currentRecovery.value || submissionBusy.value || requestBusy.value || manualAnswerOnly.value) return
+  desktop.value = { ...desktopTarget.value, key: Symbol() }
+  desktopPreview.value = false
+  clearQueueModifier()
+}
+function stopDesktop(key: symbol, turn?: string | null) {
+  // Only a direct control gesture can stop an unacknowledged submission.
+  if (desktop.value?.key !== key || (turn !== undefined && (!turn || turn !== desktopTurn.value))) return
+  composer.value?.cancelAudio()
+  void desktopControl.value?.stop()
+}
+function disableDesktop() {
+  if (desktop.value) stopDesktop(desktop.value.key)
+  desktop.value = undefined
+  desktopControl.value = undefined
+  desktopPreview.value = false
+}
+// A target change must not silently turn a desktop instruction into a general chat message.
+watch(() => desktopTarget.value?.identity, () => {
+  desktopPreview.value = false
+  if (desktop.value) {
+    stopDesktop(desktop.value.key)
+    desktop.value = { ...desktop.value, identity: '' }
+  }
+}, { flush: 'sync' })
+function desktopEscape(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || !desktop.value || !paneActive.value || !props.keyboardActive || !conversationFocused.value || !chatRouteActive.value) return
+  stopDesktop(desktop.value.key)
+}
+window.addEventListener('keydown', desktopEscape, true)
+onUnmounted(() => {
+  window.removeEventListener('keydown', desktopEscape, true)
+  disableDesktop()
+})
+// Capture the receipt when a speech segment closes, before asynchronous ASR. Never
+// promote a late correction to a new desktop task or retarget it to a newer one.
+const desktopTurn = computed(() => {
+  if (!desktopValid.value || manualAnswerOnly.value) return null
+  if (!requestBusy.value) return ''
+  const control = desktopControl.value
+  const liveId = activeRequestIds.value[activeSessionId.value]
+  if (!control || control !== currentRequest.value || control.state.phase !== 'active' || control.state.stopping
+    || control.state.sessionId !== activeSessionId.value || !control.state.requestId || (liveId && liveId !== control.state.requestId)) return null
+  return control.state.requestId
+})
+const guideTails = new Map<string, Promise<void>>()
+function guideDesktop(content: string, requestId: string, signal: AbortSignal) {
+  const binding = desktop.value
+  const id = activeSessionId.value
+  if (!binding || !requestId || requestId !== desktopTurn.value) return
+  const previous = guideTails.get(requestId) ?? Promise.resolve()
+  const pending = previous.then(async () => {
+    if (signal.aborted || binding !== desktop.value || id !== activeSessionId.value || requestId !== desktopTurn.value
+      || !realtimeAllowed.value || !document.hasFocus() || document.hidden || loadingHistory.value || composerComposing.value) return
+    const response = await fetch(buildUrl('/api/chat/send'), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(15000),
+      body: JSON.stringify({ chatId: id.replace('web:', ''), senderId: 'admin', stream: false, content,
+        realtime: true, delivery: 'realtime', realtimeDesktop: true, realtimeTarget: binding.node, realtimeGuide: requestId }),
+    })
+    const receipt: unknown = await response.json()
+    if (!response.ok || !isRecord(receipt) || receipt.chatId !== id.replace('web:', '') || receipt.requestId !== requestId) throw new Error()
+  }).catch(() => {
+    if (desktop.value === binding && requestId === desktopTurn.value) composerError.value = t('Desktop correction was not confirmed. Check the running task.')
+  }).finally(() => {
+    if (guideTails.get(requestId) === pending) guideTails.delete(requestId)
+  })
+  guideTails.set(requestId, pending)
+}
+function realtimeReady(id: string, signal?: AbortSignal) {
+  return !signal?.aborted && realtimeAllowed.value && id === activeSessionId.value && document.hasFocus() && !document.hidden
     && !loadingHistory.value && !activeAsk.value && !inlineAsk.value && !answeringQuestion.value && !awaitingAskSnapshot.value
     && !composerComposing.value && !stageError.value && !currentRecovery.value
     && isSettledRequestActivity(sessionStages.value[id], activeRequestIds.value[id])
 }
-function sendRealtimeText(text: string, sessionId: string, signal: AbortSignal) {
+function sendRealtimeText(text: string, sessionId: string, signal: AbortSignal, key?: symbol, turn?: string | null) {
+  if (key !== desktop.value?.key || (key && (turn !== desktopTurn.value || turn === null))) return
   if (signal.aborted || sessionId !== activeSessionId.value) return
   if (!text.trim() || text.trimStart().startsWith('/')) {
     composerError.value = t('Voice commands starting with / are not sent.')
+    return
+  }
+  if (key && turn) {
+    guideDesktop(text, turn, signal)
     return
   }
   if (!realtimeReady(sessionId, signal) || submissionBusy.value || requestBusy.value || pickingContext.value
@@ -4280,7 +4392,20 @@ async function sendMessage(overrideContent?: string, opts?: {
   failedDelivery?: ChatMsg
 }): Promise<void> {
   if (mobilePreview?.value?.length) return
-  const realtime = opts?.realtime
+  const binding = desktop.value
+  if (binding && (opts?.queue || opts?.retry || opts?.failedDelivery || opts?.composeFirst || opts?.parentSessionId || opts?.copilotBackground
+    || (overrideContent !== undefined && !opts?.realtime) || !desktopValid.value || (opts?.realtime && manualAnswerOnly.value))) return
+  const desktopTask = binding && !manualAnswerOnly.value ? binding : undefined
+  const realtime = !!opts?.realtime || !!desktopTask
+  if (desktopTask) {
+    const text = (overrideContent ?? inputText.value).trim()
+    if (!text || text.startsWith('/') || pendingAttachments.value.length || contextItems.value.length || inputReferences.value.length
+      || selectedWorkflowReference.value || manuallyAttachedReferences.value.length || otioReferences.value.length || gltfReferences.value.length) {
+      composerError.value = t('Desktop control accepts plain text only. Remove attachments, references and commands.')
+      return
+    }
+    if (requestBusy.value || !realtimeReady(activeSessionId.value, opts?.realtime)) return
+  } else if (binding && !answeringQuestion.value) return
   const retry = opts?.retry === true || !!opts?.failedDelivery
   if (opts?.failedDelivery?.realtime || (opts?.retry && lastTurnRealtime.value)) return
   if (!canStartTurn.value && (!canReplyToMember.value || retry || opts?.queue || overrideContent !== undefined)) return
@@ -4306,7 +4431,7 @@ async function sendMessage(overrideContent?: string, opts?: {
     return
   }
   const submittedText = inputText.value
-  const draftContent = realtime ? overrideContent! : retry ? '' : composeChatMessage(overrideContent ?? submittedText.trim(), contextItems.value)
+  const draftContent = realtime ? (overrideContent ?? submittedText.trim()) : retry ? '' : composeChatMessage(overrideContent ?? submittedText.trim(), contextItems.value)
   // Global composition has no implicit selection in the destination workbench.
   const selectedReference = opts?.composeFirst ? undefined : selectedWorkflowReference.value
   const referenceItems = selectedReference
@@ -4349,13 +4474,17 @@ async function sendMessage(overrideContent?: string, opts?: {
   sendRequest = controller
   const priorRecoveryId = currentRecovery.value?.id
   const control = createChatRequestControl(props.apiBase, () => controller.abort())
-  if (realtime) {
-    realtimeSubmission = { controller, control }
+  if (desktopTask) desktopControl.value = control
+  if (realtime) realtimeSubmission = { controller, control }
+  // Desktop actions may focus another window or show an ask. Losing capture
+  // is not an instruction to stop the already submitted desktop task.
+  if (opts?.realtime && !desktopTask) {
+    const signal = opts.realtime
     // Never look up the current request on abort: it could already belong to another input.
     const stop = () => { void control.stop() }
-    realtime.addEventListener('abort', stop, { once: true })
+    signal.addEventListener('abort', stop, { once: true })
     const release = watch(() => control.state.phase, phase => {
-      if (phase === 'finished') { realtime.removeEventListener('abort', stop); release() }
+      if (phase === 'finished') { signal.removeEventListener('abort', stop); release() }
     }, { flush: 'sync' })
   }
   if (activeSessionId.value) {
@@ -4417,8 +4546,8 @@ async function sendMessage(overrideContent?: string, opts?: {
     if (startingDraft && !sessionsById.value.has(sessionId)) allocatedDraftId.value = sessionId
     if (startingDraft && !captureDraft.folder && !('remote' in captureDraft)) unpersistedDrafts.value.add(sessionId)
     activeSessionId.value = sessionId
-    if (props.managed) emit('prepared', sessionId)
-    else if (!props.embedded) void router.replace({ name: 'chat', params: { projectId: props.projectId, sessionId }, query: startingDraft || opts?.parentSessionId ? {} : route.query })
+    if (!desktopTask && props.managed) emit('prepared', sessionId)
+    else if (!desktopTask && !props.embedded) void router.replace({ name: 'chat', params: { projectId: props.projectId, sessionId }, query: startingDraft || opts?.parentSessionId ? {} : route.query })
     preparingSend.value = false
     workbench.value?.showConversation()
     diagnosisOpen.value = false
@@ -4448,13 +4577,17 @@ async function sendMessage(overrideContent?: string, opts?: {
       stream: false,
     }
     if (realtime) {
-      if (!realtimeReady(sessionId, realtime) || control !== currentRequest.value) {
+      if (binding !== desktop.value || !realtimeReady(sessionId, opts?.realtime) || control !== currentRequest.value) {
         composerError.value = t('Chat is busy or unavailable. Speech was not sent. Try again when idle.')
         return
       }
       // Older servers ignore unknown flags but reject unknown delivery modes.
       payload.realtime = true
       payload.delivery = 'realtime'
+      if (desktopTask) {
+        payload.realtimeDesktop = true
+        payload.realtimeTarget = desktopTask.node
+      }
     } else if (opts?.queue && !retry) payload.delivery = 'queue'
     if (opts?.failedDelivery) {
       // This input never reached model history. A normal admission processes the
@@ -4939,7 +5072,7 @@ function handleTypingFocus(e: KeyboardEvent): void {
 }
 
 document.addEventListener('keydown', handleTypingFocus)
-function updateQueueModifier(event: KeyboardEvent) { queueModifier.value = canStartTurn.value && event.ctrlKey }
+function updateQueueModifier(event: KeyboardEvent) { queueModifier.value = !desktop.value && canStartTurn.value && event.ctrlKey }
 function clearQueueModifier() { queueModifier.value = false }
 document.addEventListener('keydown', updateQueueModifier)
 document.addEventListener('keyup', updateQueueModifier)
@@ -5065,8 +5198,8 @@ watch(composerDock, element => {
   dockObserver.observe(element)
 }, { flush: 'post' })
 const resendCandidate = computed(() => resendableUserMessage(messages.value))
-const canResend = computed(() => !lastTurnRealtime.value && canStartTurn.value && !requestBusy.value && !currentRecovery.value && !!resendCandidate.value && !resendCandidate.value.imageFailure)
-const canRetryDelivery = computed(() => canStartTurn.value && !props.inspection && !viewingPhysicalId.value
+const canResend = computed(() => !desktop.value && !lastTurnRealtime.value && canStartTurn.value && !requestBusy.value && !currentRecovery.value && !!resendCandidate.value && !resendCandidate.value.imageFailure)
+const canRetryDelivery = computed(() => !desktop.value && canStartTurn.value && !props.inspection && !viewingPhysicalId.value
   && !requestBusy.value && !submissionBusy.value && !currentRecovery.value && !providerNotice.value && !answeringQuestion.value)
 
 function retryDelivery(row: ChatMsg) {
@@ -5086,6 +5219,9 @@ function resendLastMessage() {
 </script>
 
 <style scoped>
+.desktop-mode { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; font-size: 12px; color: var(--c-text-secondary); overflow-wrap: anywhere; }
+.desktop-mode.enabled { color: var(--c-warn); }
+.desktop-toggle { max-width: 100%; white-space: normal; }
 .saved-preview { color: var(--c-text-body); font-size: .8rem; line-height: 1.5; }
 .saved-preview p, .saved-preview header { color: var(--c-text-muted); font-size: 12px; }
 .saved-preview p { position: sticky; top: 0; padding-block: 6px; background: var(--c-bg); }

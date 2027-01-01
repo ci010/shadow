@@ -1,5 +1,5 @@
 import { physicalSessionId } from './session-identity.ts'
-import { isQQDeliveryEvent } from './runtime-context-contract.ts'
+import { isQQDeliveryEvent, isRuntimeContextEvent } from './runtime-context-contract.ts'
 import type { ChatMessage } from '../providers/provider.ts'
 import { parseSessionRecovery, type SessionState, type SessionStore } from './session-store.ts'
 import { continuedUserInvolvement, parseResponseContext } from './response-context.ts'
@@ -46,7 +46,7 @@ export async function readRecoverySource(store: SessionStore, state: SessionStat
   const tail = await store.readRecoveryTail?.(physicalId, row => {
     if (!row || (automationReplyTo && row.automation_reference === automationReplyTo)) return false
     // An answer receipt is not new work, even if shutdown interrupted finishTurn.
-    if (isQQDeliveryEvent(row)) return false
+    if (isQQDeliveryEvent(row) || isRuntimeContextEvent(row as unknown as ChatMessage)) return false
     const role = String(row.role)
     if (role !== 'user' && role !== 'assistant' && role !== 'tool') return false
     // A final assistant settles the session without consulting the audience.
@@ -69,6 +69,7 @@ export async function applyRecovery(
   let lastRole: string | undefined
   let finalResponse = false
   let voiceInput = false
+  let desktop = false
   let userInvolved = false
   const pending = new Set<string>()
   if (stats && !tail) stats.fullReads++
@@ -78,6 +79,7 @@ export async function applyRecovery(
     // A source-only chat has no human request to resume or execute.
     if (state.automationReplyTo && record.automation_reference === state.automationReplyTo) continue
     if (isQQDeliveryEvent(record)) continue
+    if (!isRuntimeContextEvent(record as unknown as ChatMessage)) desktop = record.realtimeDesktop === true && record.realtime === true
     lastRole = String(record.role)
     voiceInput = lastRole === 'user' && record.realtime === true
     if (lastRole === 'user') {
@@ -99,7 +101,13 @@ export async function applyRecovery(
   // Explicitly stopped voice capture has no pending side effects to resume.
   // Preserve real failure/interruption records, including a crashed Main.
   if (voiceInput && !prior && state.executionStatus === 'cancelled') return
-  if (!lastRole || finalResponse || state.executionStatus === 'completed') {
+  // Never offer Continue after an interrupted desktop turn: a GUI action may
+  // already have reached the device. A fresh goal must observe it again.
+  if (desktop && !finalResponse) {
+    if (!prior && (state.executionStatus === 'failed' || state.executionStatus === 'cancelled')) return
+    delete state.recovery
+    state.executionStatus = 'cancelled'
+  } else if (!lastRole || finalResponse || state.executionStatus === 'completed') {
     if (!prior && (!finalResponse || state.executionStatus === 'completed')) return
     delete state.recovery
     if (finalResponse) state.executionStatus = 'completed'

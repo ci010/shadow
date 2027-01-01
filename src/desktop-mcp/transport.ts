@@ -3,6 +3,10 @@ import { once } from 'node:events'
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js'
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js'
 
+export function isDesktopObservation(name: unknown): boolean {
+  return name === 'desktop_screenshot' || name === 'desktop_list_windows' || name === 'desktop_snapshot' || name === 'desktop_status'
+}
+
 /** A direct-child stdio transport. No process-name/tree killing: launched user
  * applications and persistent clipboard effects are not rollback targets. */
 export class DesktopStdioTransport implements Transport {
@@ -13,7 +17,7 @@ export class DesktopStdioTransport implements Transport {
   private closing?: Promise<void>
   private exited?: Promise<void>
   private closed?: Promise<void>
-  private pending = new Map<string, string | number>()
+  private pending = new Map<string, { id: string | number; observation: boolean }>()
   dispatched = 0
   private notified = false
   constructor(private command: string, private args: string[], private env: Record<string, string>,
@@ -68,12 +72,25 @@ export class DesktopStdioTransport implements Transport {
   }
   async send(message: JSONRPCMessage): Promise<void> {
     if (!this.child || this.closing || this.child.exitCode !== null || this.child.signalCode !== null) throw new Error('Desktop MCP transport is closed')
-    if ('method' in message && message.method === 'tools/call' && 'id' in message) { this.pending.set(String(message.id), message.id); this.dispatched++ }
-    if ('method' in message && message.method === 'notifications/cancelled') {
-      const params = message.params as { requestId?: unknown } | undefined
-      if (params && this.pending.has(String(params.requestId))) this.uncertain('Dispatched desktop action was cancelled; completion is unknown')
+    if ('method' in message && message.method === 'tools/call' && 'id' in message) {
+      this.pending.set(String(message.id), { id: message.id, observation: isDesktopObservation(message.params?.name) })
+      this.dispatched++
     }
-    await new Promise<void>((resolve, reject) => this.child!.stdin.write(JSON.stringify(message) + '\n', error => error ? reject(error) : resolve()))
+    let cancelledObservation = false
+    if ('method' in message && message.method === 'notifications/cancelled') {
+      const key = String(message.params?.requestId)
+      const call = this.pending.get(key)
+      // The SDK no longer waits for a reply. Retire only explicitly cancelled
+      // observations; unrequested disconnects and actions still fail closed.
+      if (call?.observation) cancelledObservation = this.pending.delete(key)
+      else if (call) this.uncertain('Dispatched desktop action was cancelled; completion is unknown')
+    }
+    try {
+      await new Promise<void>((resolve, reject) => this.child!.stdin.write(JSON.stringify(message) + '\n', error => error ? reject(error) : resolve()))
+    } catch (error) {
+      if (cancelledObservation) this.uncertain('Desktop MCP transport failed during cancellation')
+      throw error
+    }
   }
   close(): Promise<void> { return this.closing ??= this.stop() }
   private async wait(ms: number, done = this.exited!): Promise<boolean> {
@@ -96,7 +113,7 @@ export class DesktopStdioTransport implements Transport {
     // Disconnect may occur without a caller AbortSignal. Best-effort official
     // cancellation must precede EOF; never await a potentially blocked stdin
     // write here, since the cleanup deadline must still terminate this child.
-    for (const id of this.pending.values()) {
+    for (const { id } of this.pending.values()) {
       try { child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: id, reason: 'Host connection closing' } }) + '\n') } catch { /* forceful cleanup below */ }
     }
     child.stdin.end() // EOF drains official in-flight work, so it must be bounded.

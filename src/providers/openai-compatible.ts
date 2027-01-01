@@ -34,7 +34,7 @@ import { chatCompletionImages } from './tool-images.ts'
 function sanitizeOutboundMessages(messages: ChatMessage[]): unknown[] {
   return chatCompletionImages(messages).map((msg) => {
     const { video_sources: _sources, video_refs: _refs, video_round: _round, video_output: _output,
-      reasoning_text: _rt, provider_state: _ps, usage: _u, timestamp: _ts, realtime: _voice, responseContext: _rc, ...rest } = msg
+      reasoning_text: _rt, provider_state: _ps, usage: _u, timestamp: _ts, realtime: _voice, realtimeDesktop: _desktop, responseContext: _rc, ...rest } = msg
     return rest
   })
 }
