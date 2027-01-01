@@ -35,8 +35,12 @@ async function benchmark(size: number, warmup: number, iterations: number) {
   // Only the in-memory store boundary and receive sink are needed. No live
   // connection config, provider, history writes, or Session loops are installed.
   const bots = { projectId } as BotInstanceStore
-  const calls = { listSessions: 0, listRetiredSessions: 0, 'directory.inputListeners': 0 }
+  const calls = { listSessions: 0, listRetiredSessions: 0, 'directory.inputListeners': 0, 'deployments.list': 0, getSessionState: 0 }
   class CountingSessions extends SessionManager {
+    override getSessionState(id: string) {
+      calls.getSessionState++
+      return super.getSessionState(id)
+    }
     override listSessions(...args: Parameters<SessionManager['listSessions']>) {
       calls.listSessions++
       return super.listSessions(...args)
@@ -54,15 +58,15 @@ async function benchmark(size: number, warmup: number, iterations: number) {
   }
   const sessions = new CountingSessions({ projectId, bus: new Bus(),
     store: { listAllStates: async () => states } } as SessionManagerDeps)
-  const directory = new CountingDirectory({ projectId, list: () => [] } as unknown as BotDeployments)
+  const directory = new CountingDirectory({ projectId, list: () => { calls['deployments.list']++; return [] } } as unknown as BotDeployments)
   try {
     await sessions.start(new QuietStartup('project', projectId))
-    // Target the last live Web session so the handler's recheck traverses the full list.
+    // Keep the same last-session target as the original enumeration baseline.
     const chatId = `chat-${size}`
     const input = channelMessageEnvelope(bots, { channel: 'web', messageId: 'benchmark', chatId,
       content: 'hello', senderId: 'web-user', timestamp: '2026-01-01T00:00:00.000Z' })
     const router = new InputRouter<ChannelInputPayload, ChannelInputResult>(projectId, {
-      listeners: () => projectInputListeners(projectId, { sessions, bots, directory }),
+      listeners: route => projectInputListeners(projectId, { sessions, bots, directory }, route),
       deliver: (target, envelope) => {
         if (target.kind !== 'session') throw new Error('Unexpected BOT target')
         return handleSessionInput(target.id, envelope, { sessions, bots,
@@ -71,7 +75,7 @@ async function benchmark(size: number, warmup: number, iterations: number) {
     })
     const samples: number[] = []
     for (let i = -warmup; i < iterations; i++) {
-      if (i === 0) calls.listSessions = calls.listRetiredSessions = calls['directory.inputListeners'] = 0
+      if (i === 0) for (const key of Object.keys(calls) as (keyof typeof calls)[]) calls[key] = 0
       const start = performance.now()
       const receipt = await router.route(input)
       const elapsed = performance.now() - start

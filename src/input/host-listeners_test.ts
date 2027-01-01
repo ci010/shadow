@@ -31,8 +31,8 @@ test('real Web/ChannelManager ingress authenticates before preparation and uses 
     let routerOpen = true, folderAllowed = true, hostAllowed = true
     const sessions = {
       getSessionState: (id: string) => states.get(id) ?? null,
-      listSessions: () => [...states.values()].filter(s => !s.retirement),
-      listRetiredSessions: () => [...states.values()].filter(s => s.retirement),
+      listSessions: () => assert.fail('Web routing must not enumerate sessions'),
+      listRetiredSessions: () => assert.fail('Web routing must not enumerate retirements'),
       assertFolderAccess: () => { if (!folderAllowed) throw new Error('Folder access revoked') },
       prepareCommandSession: async (id: string) => {
         trace.push('prepare')
@@ -48,7 +48,7 @@ test('real Web/ChannelManager ingress authenticates before preparation and uses 
       return { status: 'accepted' as const, sessionId: `web:${message.chatId}`, inputId: message.messageId }
     } }
     const inputs = new InputRouter<ChannelInputPayload, ChannelInputResult>(projectId, {
-      listeners: () => { trace.push('listeners'); return routerOpen ? projectInputListeners(projectId, handlers) : [] },
+      listeners: route => { trace.push('listeners'); return routerOpen ? projectInputListeners(projectId, handlers, route) : [] },
       deliver: (target, input) => target.kind === 'session' ? handleSessionInput(target.id, input, handlers) : handleBotInput(target.id, input, handlers),
     })
     const manager = new ChannelManager(ConfigSchema.parse({ agent: { workspace } }), bus, sessions,
@@ -84,7 +84,7 @@ test('real Web/ChannelManager ingress authenticates before preparation and uses 
       routerOpen = true
       const envelope = channelMessageEnvelope(bots, { ...raw, chatId: 'new' })
       await assert.rejects(inputs.route({ ...envelope, projectId: 'another' }), /Project/)
-      // Live handler check denies an identity deleted or a folder revoked after enumeration.
+      // Live handler check denies an identity deleted or a folder revoked after selection.
       states.delete('web:new')
       await assert.rejects(handleSessionInput('web:new', envelope, handlers), /listener/)
       states.set('web:new', { sessionId: 'web:new', projectId, segmentIndex: 0 })
@@ -95,6 +95,47 @@ test('real Web/ChannelManager ingress authenticates before preparation and uses 
       assert.equal(states.has('web:another'), false); assert.equal(received.length, 2)
     } finally { await manager.stopAll(); bus.stopAll() }
   })
+})
+
+test('Web uses only the exact live identity, including reversible retirements, and rechecks before delivery', async () => {
+  const projectId = 'p', id = 'web:topic:with:colons'
+  const bots = { projectId } as BotInstanceStore
+  const directory = new DirectoryBots({ projectId, list: () => assert.fail('Web must not read deployments') } as unknown as BotDeployments)
+  const lookups: string[] = []
+  let state: SessionState | null = null, deliveries = 0, removeOnSelection = false
+  const sessions = {
+    getSessionState(key: string) {
+      lookups.push(key)
+      const result = state
+      if (removeOnSelection) state = null
+      return result
+    },
+    assertFolderAccess: (key: string) => assert.equal(key, id),
+  }
+  const { channelInputFixture } = await import('../testing/channel-input.ts')
+  const { router } = channelInputFixture({ projectId, sessions, bots, directory, receive: async message => {
+    deliveries++
+    return { status: 'accepted', sessionId: id, inputId: message.messageId }
+  } })
+  const input = channelMessageEnvelope(bots, { channel: 'web', chatId: id.slice(4), senderId: 'web-user',
+    messageId: 'msg', content: 'hello', timestamp: new Date().toISOString() })
+  try {
+    assert.equal(await router.route({ ...input, source: { type: 'web', id: 'foreign' } }), undefined)
+    assert.equal(await router.route({ ...input, kind: 'observation' }), undefined)
+    assert.deepEqual(lookups, [])
+    assert.equal(await router.route(input), undefined, 'absent or cold state is not an input listener')
+    state = { sessionId: id, segmentIndex: 0, projectId: 'foreign' }
+    assert.equal(await router.route(input), undefined)
+    state = { sessionId: 'web:canonical', segmentIndex: 0, projectId }
+    assert.equal(await router.route(input), undefined, 'an alias cannot redirect to another identity')
+    state = { sessionId: id, segmentIndex: 0, retirement: { retiredAt: new Date().toISOString(),
+      fingerprint: 'a'.repeat(64), assessorSessionId: 'retirement:fixture', reason: 'done' } }
+    assert.ok(await router.route(input), 'legacy state without projectId retains restore-on-input')
+    assert.deepEqual(lookups, [id, id, id, id, id])
+    removeOnSelection = true
+    await assert.rejects(router.route(input), /listener no longer available/)
+    assert.equal(deliveries, 1)
+  } finally { directory.disposeSensitiveCache() }
 })
 
 test('standalone Web denies input by default and body authority cannot install authorization', async () => {

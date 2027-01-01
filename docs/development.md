@@ -73,9 +73,11 @@ pnpm bench:input-routing --sizes 10,100 --warmup 2 --iterations 5
 
 The default uses 100, 1,000 and 10,000 synthetic Web sessions with no BOT
 packages, 15 warmup routes and 100 measured routes per size. The JSON reports
-median/P95 latency and per-route enumeration counts for the live session list,
-retired session list and BOT listeners. It measures routing through the selected
-handler, not startup, persistence, provider calls or end-to-end chat latency.
+median/P95 latency and per-route call counts. Expect two `getSessionState` reads
+(selection and handler recheck), zero live or retired Session enumerations and
+zero BOT listener or deployment enumerations. The test guards these counts. This
+measures Web routing through the selected handler, not BOT input latency, startup,
+persistence, provider calls or end-to-end chat latency.
 Compare runs on the same machine and Node version. Timing is not a CI threshold.
 
 Local admin sessions can request either tray action through an on-demand dynamic tool:

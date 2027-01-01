@@ -89,7 +89,8 @@ test('personal deployment uses real normal SessionManager prompt/tools, exact in
       bus.on('session.turn.finished',()=>finished.resolve())
       const inputs = channelInputFixture({ projectId, sessions, bots: store, directory: runtime,
         receive: message => sessions.deliver(deriveSessionId(message), channelMessageInput(message)) })
-      assert.deepEqual(projectInputListeners(projectId, { sessions, bots: store, directory: runtime }).filter(listener => listener.source.id === bot.id), [
+      assert.deepEqual(projectInputListeners(projectId, { sessions, bots: store, directory: runtime },
+        { source: { type: 'qq', id: bot.id }, kind: 'message', topic: 'dm' }), [
         { source: { type: 'qq', id: bot.id }, kind: 'message', topic: 'dm', target: { kind: 'bot', id: 'shadow' } },
       ])
       await sessions.recordPassiveChannel({version:1,projectId,connectionId:bot.id,platform:'qq',conversationId:'dm',kind:'direct'},message,()=>{})

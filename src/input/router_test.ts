@@ -40,3 +40,25 @@ test('source selectors require exact source/kind/topic; ancestry is explicit', a
   for (const change of [{ kind: 'signal' }, { source: { type: 'discord', id: 'other' } }, { parents: [] }])
     assert.equal(await router.route({ ...input, ...change }), undefined)
 })
+
+test('candidate lookup gets only route fields and cannot bypass exact matching or hide an inherited conflict', async () => {
+  const query = { source: { type: 'discord', id: 'connection' }, kind: 'message', topic: 'thread', parents: ['channel'] }
+  const input = { ...query, id: 'msg', projectId: 'p', payload: { topic: 'channel' }, reply: 'private' }
+  const target = { kind: 'bot', id: 'a' } as const
+  const candidates: InputListener[] = [
+    { ...query, topic: 'channel', target: { kind: 'bot', id: 'other' } },
+    { ...query, target },
+    { ...query, topic: 'channel', descendants: true, target },
+  ]
+  let deliveries = 0, lookups = 0
+  const router = new InputRouter('p', {
+    listeners: route => { lookups++; assert.deepEqual(route, query); return candidates },
+    deliver: async (owner, envelope) => { deliveries++; assert.equal(envelope, input); return owner },
+  })
+  await assert.rejects(router.route({ ...input, projectId: 'foreign' }), /Project/)
+  assert.equal(lookups, 0)
+  assert.deepEqual(await router.route(input), target)
+  candidates.push({ ...query, topic: 'channel', descendants: true, target: { kind: 'session', id: 'a' } })
+  await assert.rejects(router.route(input), /conflicting/)
+  assert.equal(deliveries, 1)
+})

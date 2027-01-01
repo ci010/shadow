@@ -18,7 +18,7 @@ test('Web routing benchmark emits JSON and excludes startup and warmup from per-
   for (const { medianMs, p95Ms, callsPerRoute } of results) {
     assert.ok(Number.isFinite(medianMs) && medianMs >= 0)
     assert.ok(Number.isFinite(p95Ms) && p95Ms >= medianMs)
-    assert.deepEqual(callsPerRoute, { listSessions: 2, listRetiredSessions: 2, 'directory.inputListeners': 1 })
+    assert.deepEqual(callsPerRoute, { listSessions: 0, listRetiredSessions: 0, 'directory.inputListeners': 0, 'deployments.list': 0, getSessionState: 2 })
   }
 })
 

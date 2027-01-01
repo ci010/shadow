@@ -17,9 +17,18 @@ queue, model classifier, or exactly-once delivery system.
   this matching path; `route(input)` has no direct-target override. Multiple
   selectors for the same handler execute once; different matching handlers are
   rejected. No listener means no delivery, not a default Agent or a broadcast.
-- Listener records are a live projection of host Session identities, current
-  Personal pairings and current BOT deployments. They are not registered for each
-  message, persisted in another registry, or installable by payload or a tool.
+- The router queries candidates using only source, kind, topic and verified parents,
+  then rechecks selectors and single ownership before delivery. The Web namespace
+  uses the exact live `web:<topic>` Session identity, never a Session list, an alias,
+  a cold archive or a BOT deployment scan. Reversible retirements remain eligible.
+- Personal and Service candidates use a Project-local in-memory index of deployed
+  selectors keyed by platform, connection ID, kind and topic. Explicit parent topics
+  add only selectors with `descendants`; an exact hit never hides a conflict.
+  Each query still verifies the deployment inventory (including ownership and
+  content integrity). A change in IDs, revisions or activation generations rebuilds
+  the index. Workflow enablement is checked live, not cached. This saves repeat
+  listener construction, **not** the cost of validating deployment files. The
+  index stores no grants, is not persisted and cannot be installed by a payload.
 - The router does not interpret content, decide mentions/participants, grant tools,
   run inference, or treat a program signal as a human instruction. The selected
   handler enforces reception policy, then selects/creates/wakes its Session.
@@ -46,8 +55,8 @@ Production composition in `runtime/main/project-runtime.ts` installs:
 2. `channels/input.ts` only validates/encodes admitted adapter data; it neither
    selects a recipient nor registers a listener. Project composition creates one
    `InputRouter`: Web targets its prepared Session; Personal and Service channel
-   inputs target a deployed BOT. The legacy Personal pairing still supplies the
-   exact conversation selector; Service uses `DirectoryBots.inputListeners`.
+   inputs target a deployed BOT via `DirectoryBots.inputCandidates`. The full
+   `inputListeners()` projection remains available for inspection and comparison.
    `WebChannel` checks the injected real host Request authorization before fork,
    configuration, upload or Session preparation. It assigns the host `web-user`
    identity/admin state; client `senderId`, `admin`, `source` or `listeners` fields
@@ -92,8 +101,8 @@ Production composition in `runtime/main/project-runtime.ts` installs:
    work is buffered/stopped prevents stored code and classifiers from running on
    retry/recovery, not just the final wake. No queue, persistence format or scheduler
    was added. Managed connections missing their policy/observation routing callback
-   fail closed. Personal QQ/Feishu/Discord strategies also enter their exact
-   listener before running; they retain Personal configuration, not Service BOT
+   fail closed. Personal QQ/Feishu/Discord strategies also enter their assigned
+   inbox listener before running; they retain Personal configuration, not Service BOT
    permissions. Only independently constructed standalone adapters retain local
    strategy execution without host routing; this is not a production fallback.
 

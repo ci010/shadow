@@ -11,11 +11,11 @@ import type { ReceiveChannelMessage, ReceiveChannelPolicy } from '../sessions/in
 export function channelInputFixture(options: {
   projectId: string; bots: BotInstanceStore; directory: DirectoryBots; receive: ReceiveChannelMessage; sessions?: InputSessions
 }) {
-  const sessions: InputSessions = options.sessions ?? { listSessions: () => [], listRetiredSessions: () => [], getSessionState: () => null, assertFolderAccess: () => {} }
+  const sessions: InputSessions = options.sessions ?? { getSessionState: () => null, assertFolderAccess: () => {} }
   const handlers = { ...options, sessions }
   if (options.projectId !== options.bots.projectId || options.projectId !== options.directory.deployments.projectId) throw new Error('Input Project mismatch')
   const router = new InputRouter<ChannelInputPayload, ChannelInputResult>(options.projectId, {
-    listeners: () => projectInputListeners(options.projectId, handlers),
+    listeners: route => projectInputListeners(options.projectId, handlers, route),
     deliver: (target, input) => target.kind === 'session' ? handleSessionInput(target.id, input, handlers) : handleBotInput(target.id, input, handlers),
   })
   const receive: ReceiveChannelMessage = async message => requireChannelReceipt(await router.route(channelMessageEnvelope(options.bots, message)))

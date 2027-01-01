@@ -1,8 +1,7 @@
 import { type InboundMessage } from '../bus/events.ts'
-import { sessionInputListeners, type InputSessions } from '../sessions/input-listeners.ts'
+import { sessionInputListener, type InputSessions } from '../sessions/input-listeners.ts'
 import type { DeliveryReceipt, ReceiveChannelMessage, RunChannelPolicy } from '../sessions/input.ts'
-import type { InputEnvelope, InputListener } from '../input/router.ts'
-import { matchesInput } from '../input/router.ts'
+import { matchesInput, type InputEnvelope, type InputListener, type InputQuery } from '../input/router.ts'
 import { channelInputSource, channelMessageEnvelope, observationEnvelope, type ChannelInputPayload, type ChannelInputResult } from '../channels/input.ts'
 import type { BotInstanceStore } from '../channels/bot-store.ts'
 import type { DirectoryBots } from './runtime.ts'
@@ -66,10 +65,12 @@ type BotInputHandlers = {
   sessions: InputSessions; bots: BotInstanceStore; directory: DirectoryBots; receive: ReceiveChannelMessage
 }
 
-/** Web targets host Sessions; channel inputs target exact BOT subscriptions. */
-export function projectInputListeners(projectId: string, { sessions, bots, directory }: Omit<BotInputHandlers, 'receive'>): InputListener[] {
-  if (directory.deployments.projectId !== projectId) throw new Error('BOT input Project mismatch')
-  return [...sessionInputListeners(projectId, sessions, bots), ...directory.inputListeners()]
+/** The Web and platform namespaces are disjoint. Neither lookup enumerates Sessions. */
+export function projectInputListeners(projectId: string, { sessions, bots, directory }: Omit<BotInputHandlers, 'receive'>, route: InputQuery): readonly InputListener[] {
+  if (directory.deployments.projectId !== projectId || bots.projectId !== projectId) throw new Error('Input listener Project mismatch')
+  if (route.source.type !== 'web') return directory.inputCandidates(route)
+  const listener = sessionInputListener(projectId, sessions, route)
+  return listener ? [listener] : []
 }
 
 /** The router-selected BOT handler owns policy execution. Re-read deployment and

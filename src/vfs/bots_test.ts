@@ -124,7 +124,7 @@ test('deployment status separates bindings/subscriptions/enablement and projects
     const listeners = await f.get('deployments/support/listeners')
     assert.deepEqual(listeners.rows, expected)
     let calls = 0
-    const router = new InputRouter('p', { listeners: () => f.directory.inputListeners(), deliver: async target => { calls++; return target } })
+    const router = new InputRouter('p', { listeners: route => f.directory.inputCandidates(route), deliver: async target => { calls++; return target } })
     const envelope = { ...expected[0]!, projectId: 'p', id: 'fixture-input', payload: null }
     assert.deepEqual(await router.route(envelope), { kind: 'bot', id: 'support' })
     assert.equal(await router.route({ ...envelope, topic: 'group:two' }), undefined)

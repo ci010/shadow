@@ -2267,7 +2267,7 @@ export async function createProjectRuntime(
   const inputHandlers = { sessions, bots: botStore, directory: directoryBots,
     receive: (message: import('../../bus/events.ts').InboundMessage) => agent.receiveChannelMessage(message) }
   const inputs = new InputRouter<ChannelInputPayload, ChannelInputResult>(project.id, {
-    listeners: () => projectInputListeners(project.id, inputHandlers),
+    listeners: route => projectInputListeners(project.id, inputHandlers, route),
     deliver: (target, input) => target.kind === 'session'
       ? handleSessionInput(target.id, input, inputHandlers) : handleBotInput(target.id, input, inputHandlers),
   })

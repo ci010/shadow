@@ -41,8 +41,11 @@ async function fixture(t: TestContext, workspace: string, observation: boolean, 
   }
   await deploy()
   let routerOpen = true
-  const subscriptions = directory.inputListeners.bind(directory)
-  t.mock.method(directory, 'inputListeners', () => { trace.push('select'); return routerOpen ? subscriptions() : [] })
+  const candidates = directory.inputCandidates.bind(directory)
+  t.mock.method(directory, 'inputCandidates', (route: Parameters<typeof candidates>[0]) => {
+    trace.push('select')
+    return routerOpen ? candidates(route) : []
+  })
   const agents = new AgentTypesManager(workspace); await agents.load()
   const memory = new MemoryDomains(projectId, join(workspace, 'domains'))
   const store = new IntegrationStore({ projectId, workspace, directory: join(workspace, 'security'), bots, agents, memory, deployedBots: () => directory.discord() })

@@ -9,6 +9,8 @@ import { assertPrivateFileBoundary } from '../utils/private-document.ts'
 import { BotDeployments, type BotDeployment } from './deployments.ts'
 import { bindingSubscribed, subscribedBindings, botInferenceSettings, botReadResources, parseBot, parseBotPackage, type BotDefinition } from './sdk.ts'
 import { botInputListeners } from './input.ts'
+import type { InputListener, InputQuery } from '../input/router.ts'
+import { BotInputIndex } from './input-index.ts'
 import { executeBotTool, inspectBotEntry, type DiscoveredBotEntry } from './tool-runtime.ts'
 import { BotSensitiveCache } from './sensitive.ts'
 import { parseAgentFile } from '../agent/types/parse.ts'
@@ -156,12 +158,17 @@ export class DirectoryBots {
   }
   definitions() {
     // Store enumeration/ownership failures remain fatal: do not bypass storage boundaries.
-    const deployments = this.deployments.list()
+    return this.readDefinitions(this.deployments.list())
+  }
+  private readDefinitions(deployments: BotDeployment[], requireStable = false) {
     const candidates: { bot: BotDefinition; files: Record<string, string>; deployment: typeof deployments[number] }[] = []
     for (const deployment of deployments) {
       // A second read can race enumeration; storage failures must remain fatal.
       const current = this.deployments.read(deployment.id)
       if (!current) throw new Error('BOT deployment disappeared.')
+      // Never publish selectors (including quarantined omissions) under a different activation.
+      if (requireStable && (current.deployment.id !== deployment.id || current.deployment.revision !== deployment.revision ||
+        current.deployment.generation !== deployment.generation)) throw new Error('BOT deployment changed while indexing inputs.')
       let reason = 'BOT package validation failed.'
       try {
         const bot = parseBot(current.files)
@@ -186,6 +193,17 @@ export class DirectoryBots {
     return candidates
   }
   inputListeners() { return this.definitions().filter(({bot}) => this.execution(bot.id).enabled).flatMap(({bot}) => botInputListeners(bot)) }
+  private inputIndex?: { version: string; index: BotInputIndex }
+  inputCandidates(route: InputQuery): readonly InputListener[] {
+    // list() revalidates storage and package integrity even on a hot lookup.
+    const deployments = this.deployments.list()
+    const version = JSON.stringify(deployments.map(({ id, revision, generation }) => [id, revision, generation]))
+    if (this.inputIndex?.version !== version) {
+      const listeners = this.readDefinitions(deployments, true).flatMap(({ bot }) => botInputListeners(bot))
+      this.inputIndex = { version, index: new BotInputIndex(listeners) }
+    }
+    return this.inputIndex.index.candidates(route, id => this.execution(id).enabled)
+  }
   definition(id: string) { return this.definitions().find(({bot}) => bot.id === id)?.bot }
   /** One read-only inventory, not an execution policy. Index even disabled
    * assignments so competing owners can never produce a usable default. */

@@ -8,14 +8,16 @@ export interface InputRoute {
   kind: string
   topic: string
 }
-export interface InputEnvelope<T, Reply = unknown> extends InputRoute {
+export interface InputQuery extends InputRoute {
+  /** Entry-verified ancestry, never inferred from user content. */
+  parents?: readonly string[]
+}
+export interface InputEnvelope<T, Reply = unknown> extends InputQuery {
   projectId: string
   id: string
   correlationId?: string
   /** Correlation metadata only: this in-process router promises no deduplication. */
   deduplicationKey?: string
-  /** Entry-verified ancestry, never inferred from user content. */
-  parents?: readonly string[]
   reply?: Reply
   payload: T
 }
@@ -24,7 +26,7 @@ export interface InputListener extends InputRoute {
   descendants?: boolean
   target: InputTarget
 }
-export function matchesInput(selector: InputListener, input: InputRoute & { parents?: readonly string[] }): boolean {
+export function matchesInput(selector: InputListener, input: InputQuery): boolean {
   return selector.source.type === input.source.type && selector.source.id === input.source.id && selector.kind === input.kind &&
     (selector.topic === input.topic || selector.descendants === true && !!input.parents?.includes(selector.topic))
 }
@@ -36,16 +38,21 @@ export function matchesInput(selector: InputListener, input: InputRoute & { pare
  */
 export class InputRouter<T, R> {
   constructor(readonly projectId: string, private readonly options: {
-    listeners: () => readonly InputListener[]
+    /** Return all plausible owners, including inherited ones. The router still checks every selector. */
+    listeners: (query: InputQuery) => readonly InputListener[]
     deliver: (target: InputTarget, input: InputEnvelope<T>) => Promise<R>
   }) {}
 
   async route(input: InputEnvelope<T>): Promise<R | undefined> {
     if (input.projectId !== this.projectId) throw new Error('External input Project mismatch')
-    const matches = this.options.listeners().filter(sub => matchesInput(sub, input))
-    const targets = new Map(matches.map(sub => [JSON.stringify([sub.target.kind, sub.target.id]), sub.target]))
-    if (targets.size > 1) throw new Error('External input has conflicting subscribers')
-    const target = targets.values().next().value
+    const { source, kind, topic, parents } = input
+    let target: InputTarget | undefined
+    for (const listener of this.options.listeners({ source, kind, topic, parents })) {
+      if (!matchesInput(listener, input)) continue
+      if (target && (target.kind !== listener.target.kind || target.id !== listener.target.id))
+        throw new Error('External input has conflicting subscribers')
+      target = listener.target
+    }
     return target ? this.options.deliver(target, input) : undefined
   }
 }

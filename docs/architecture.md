@@ -545,10 +545,12 @@ cross-node filesystem identity guarantees, or distributed release readiness.
    One `InputRouter` matches Web, Personal and Service against host listeners;
    there is no direct-target override or payload-installed listener. Web Request
    authentication precedes state/configuration changes and new-chat preparation;
-   only the prepared host Session identity yields a Web listener. Personal listeners
-   derive from current verified-owner DM pairings; Service listeners derive from
-   current BOT deployments. No listener means no handler or fallback, and different
-   matching handlers conflict rather than fan out.
+   only the exact prepared live Session identity yields a Web listener. This lookup
+   neither enumerates Sessions nor reads BOT packages. Personal and Service routes
+   query a Project-local selector index by source, kind, topic and verified parents.
+   Deployment integrity and Workflow execution state remain live checks, not cached
+   authority. No listener means no handler or fallback, and different matching
+   handlers conflict rather than fan out.
    Service inputs route a lazy platform strategy to a deployed BOT listener;
    the selected BOT handler, not the adapter entry, executes business triggers,
    processors and optional authorized classifiers before selecting/creating/waking
@@ -557,7 +559,7 @@ cross-node filesystem identity guarantees, or distributed release readiness.
    handler scope before running stored code. QQ/Feishu receive configuration is
    binding-owned (`trigger`, default `mention`) and passed read-only by the selected
    BOT; Service connections do not supply business trigger settings. Personal
-   strategies also run after matching the exact pairing listener, retaining their
+   strategies also run after matching the assigned inbox listener, retaining their
    ordinary configuration. Selected Session/BOT handlers recheck live source,
    listener and receipt permission; Web/Personal are never a Service fallback.
    `AgentApp.receiveChannelMessage` then translates accepted channel
