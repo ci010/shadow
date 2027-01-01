@@ -39,8 +39,11 @@ test('native boot gates browser preview, pairs securely, and unmounts on backgro
         if (id === '\0capacitor-core-fixture') return `
           export const Capacitor = {isNativePlatform: () => window.__mobile.native, isPluginAvailable: name => name === "ShadowIroh" || (name === "ShadowUpdates" && location.search.includes('updates'))};
           export const registerPlugin = name => name === 'ShadowIroh' ? {
+            discover: async ({endpointIds}) => ({ endpointIds: endpointIds.filter(id => id === window.__mobile.local) }),
             open: async ({target,create}) => {
               const m = window.__mobile;
+              if (m.peer && m.peer !== target.endpointId) throw Error('Previous tunnel still open');
+              m.peer = target.endpointId;
               m.origin = create || !m.rotate ? 'http://127.0.0.1:49401' : 'http://127.0.0.1:49402';
               return {origin:m.origin,peerId:'b'.repeat(64)};
             },
@@ -54,7 +57,7 @@ test('native boot gates browser preview, pairs securely, and unmounts on backgro
             stopResidency: async () => { window.__mobile.service=0 },
             limitResidency: async ({ms}) => { if(window.__mobile.service) window.__mobile.service=ms },
             addListener: async (name,handler) => { window.__mobile.stopped=handler;return {remove:async()=>{}} },
-            close: async () => { window.__mobile.origin=undefined },
+            close: async () => { window.__mobile.origin=undefined; window.__mobile.peer=undefined },
             update: async ({target}) => { window.__mobile.route=target },
           } : name === 'ShadowUpdates' ? {
             status: async () => ({version:'1.2.3',automatic:!!window.__mobile.automatic}),
@@ -255,6 +258,32 @@ test('native boot gates browser preview, pairs securely, and unmounts on backgro
         await win.webContents.executeJavaScript('window.__mobile.state({isActive:false});window.__mobile.revoked=true;window.__mobile.state({isActive:true})');
         await wait(win,'window.__mobile.stored===null && !!document.querySelector("#phone-pairing")');
         assert(await win.webContents.executeJavaScript('window.__mobile.sockets.every(s=>s.closed) && !document.querySelector(".app-shell")'));
+        // Pair two independent computers, using the same loopback port and
+        // same fixture bearer. Neither may retain the other's live workbench.
+        const encrypted = name => win.webContents.executeJavaScript(\`
+          (()=>{
+            const name=\${JSON.stringify(name)};
+            const details={version:2,target:{kind:'iroh',endpointId:name[0].repeat(64),addresses:['192.168.1.2:3999']},code:'abcd'.repeat(6),expiresAt:new Date(Date.now()+60000).toISOString()};
+            for (const [id,value] of [['main-name',name],['phone-pairing','Shadow-Phone/2 '+JSON.stringify(details)]]) {
+              const el=document.getElementById(id); el.value=value; el.dispatchEvent(new Event('input'));
+            }
+            document.querySelector('form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));
+          })()
+        \`);
+        await win.webContents.executeJavaScript('window.__mobile.revoked=false;window.__mobile.rotate=false');
+        await encrypted('a-home');
+        await wait(win,'window.__mobile.sockets[5]?.subscribed');
+        await win.webContents.executeJavaScript('document.querySelector(".mobile-menu-trigger").click()');
+        await wait(win,'!!document.querySelector(".mobile-preferences-toggle")');
+        await win.webContents.executeJavaScript('document.querySelector(".mobile-preferences-toggle").click();document.querySelector(".mobile-connection summary").click()');
+        await wait(win,'document.querySelector(".main-picker")?.innerText.includes("a-home")');
+        await win.webContents.executeJavaScript('document.querySelector(".picker-header button").click()');
+        await wait(win,'!!document.querySelector("#phone-pairing") && !document.querySelector("#allow-lan-http") && window.__mobile.sockets[5].closed');
+        await encrypted('b-office');
+        await wait(win,'window.__mobile.sockets[6]?.subscribed');
+        await win.webContents.executeJavaScript('window.__mobile.shell=document.querySelector(".app-shell");window.__mobile.local="a".repeat(64);window.__mobile.state({isActive:false});window.__mobile.state({isActive:true})');
+        await wait(win,'window.__mobile.sockets[7]?.subscribed && window.__mobile.peer===window.__mobile.local');
+        assert(await win.webContents.executeJavaScript('window.__mobile.sockets[6].closed && !window.__mobile.shell.isConnected && ["a-home","b-office"].every(n=>window.__mobile.stored.includes(n))'));
         await win.loadURL(process.env.MOBILE_FIXTURE_URL+'__mobile?admin=1');
         await wait(win,'document.body.innerText.includes("Phone listener is on")');
         await win.webContents.executeJavaScript('[...document.querySelectorAll("button")].find(b=>b.textContent.includes("Create phone pairing code")).click()');

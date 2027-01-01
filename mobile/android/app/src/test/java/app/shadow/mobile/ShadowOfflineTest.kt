@@ -1,6 +1,9 @@
 package app.shadow.mobile
 
 import app.shadow.mobile.OfflineConfirmation.Step
+import java.io.File
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
 import javax.crypto.KeyGenerator
 import org.junit.Assert.*
 import org.junit.Test
@@ -63,6 +66,63 @@ class ShadowOfflineTest {
         }
         while (pending.isNotEmpty()) pending.removeFirst().run()
         assertTrue(deleted)
+    }
+
+    @get:Rule val temp = TemporaryFolder()
+    private val files get() = OfflineFiles(temp.root) { it.inputStream() }
+
+    @Test fun legacyMigratesEvenWhenAnotherMainWritesFirstAndRemoveIsScoped() {
+        val legacy = temp.newFile(OfflineFiles.ALIAS)
+        legacy.writeBytes(OfflineEnvelope.seal(scope, "first") { key })
+        val second = files.prepareWrite(other)
+        second.writeBytes(OfflineEnvelope.seal(other, "second") { key })
+        assertFalse(legacy.exists())
+        val first = files.resolve(scope)
+        assertEquals("first", OfflineEnvelope.open(scope, first.readBytes()) { key })
+        File(first.path + ".bak").createNewFile()
+        File(first.path + ".new").createNewFile()
+        files.remove(scope)
+        assertEquals(listOf(second), temp.root.listFiles()!!.toList())
+        assertEquals("second", OfflineEnvelope.open(other, second.readBytes()) { key })
+        assertThrows(IllegalArgumentException::class.java) { files.remove("../$other") }
+    }
+
+    @Test fun legacyCannotReviveRemovedOrSupersededData() {
+        val legacy = temp.newFile(OfflineFiles.ALIAS)
+        val old = OfflineEnvelope.seal(scope, "old") { key }
+        legacy.writeBytes(old)
+        files.remove(scope)
+        assertFalse(files.resolve(scope).exists())
+        files.prepareWrite(scope).writeBytes(OfflineEnvelope.seal(scope, "new") { key })
+        legacy.writeBytes(old)
+        assertEquals("new", OfflineEnvelope.open(scope, files.resolve(scope).readBytes()) { key })
+        assertFalse(legacy.exists())
+    }
+
+    @Test fun boundedFilesEvictOldestAndClearIncludesAtomicSidecarsOnlyForOfflineFiles() {
+        val unrelated = temp.newFile("${OfflineFiles.ALIAS}.other")
+        val first = files.prepareWrite(scope).apply { createNewFile(); assertTrue(setLastModified(1000L)) }
+        repeat(OfflineFiles.LIMIT) { files.prepareWrite(it.toString().padStart(64, '0')).createNewFile() }
+        assertFalse(first.exists())
+        assertEquals(OfflineFiles.LIMIT + 1, temp.root.listFiles()!!.size)
+        temp.newFile("${OfflineFiles.ALIAS}.new")
+        temp.newFile("${OfflineFiles.ALIAS}.$other.bak")
+        files.clear()
+        assertEquals(listOf(unrelated), temp.root.listFiles()!!.toList())
+    }
+
+    @Test fun removeFencesPendingWritesAndRequiresNewOnlineReadForRemovedWriterOnly() {
+        val pending = ArrayDeque<Runnable>()
+        val queue = OfflineQueue { pending.addLast(it) }
+        val first = queue.generation
+        queue.authorize(first, scope)
+        queue.submit { assertThrows(IllegalStateException::class.java) { queue.checkWrite(first, scope) } }
+        queue.invalidate(scope) {}
+        while (pending.isNotEmpty()) pending.removeFirst().run()
+        assertThrows(IllegalStateException::class.java) { queue.checkWrite(queue.generation, scope) }
+        queue.authorize(queue.generation, other)
+        queue.invalidate(scope) {}
+        queue.checkWrite(queue.generation, other)
     }
 
     @Test fun systemCancelAndResumeNeverAuthorize() {

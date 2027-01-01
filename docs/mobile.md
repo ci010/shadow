@@ -22,6 +22,30 @@ This is a client connection, **not** a Child enrollment. Start the matching Main
 
 The Android app protects a persistent Iroh identity using Android Keystore. A loopback-only bridge carries the bundled WebView's HTTP and ticketed WebSockets over authenticated QUIC streams (`shadow/phone/1`); no public HTTP listener is added. Main binds each mobile authorization, resource ticket and live connection to the phone's verified Iroh peer. A new valid invitation from the same Main can replace a lost authorization for that phone, invalidating its previous grants. **Disconnect phone** on Main revokes it. Turning off the old HTTP listener does not revoke encrypted phones. Do not expect execution folders or node administration on a phone.
 
+**Home and work on the same Android phone.** Keep the original encrypted pairing.
+On the other LAN, choose **Add Main** in **Main connection** or on the
+connecting/error screen. Give the computer an optional local name and paste its
+own encrypted Android invitation. The phone stores up to eight independent
+pairings in native secure storage. Older single encrypted pairings are recognized
+without a new invitation. Pairing the same Main again replaces only that grant.
+The separate HTTP(S) mode remains single-Main; it does not participate in discovery.
+
+With multiple pairings, on launch or foreground return the phone checks only
+saved endpoint IDs on the active Wi-Fi or Ethernet link. A unique reply takes
+priority over the previous Main, even if the previous one has a private relay.
+If none or several respond, it keeps the current selection (last verified Main
+at startup). Use **Saved Mains** to switch manually if the LAN blocks multicast.
+No MAC address, Wi-Fi name, location permission or IP-based trust is required.
+Discovery only selects a candidate: the pinned Iroh peer and the corresponding
+phone authorization must still verify before the workbench opens. Returning
+from a file picker keeps its original Main. An open chat is not redirected in
+place just because the network changes.
+
+Switching ends the previous workbench connection without revoking its grant.
+Unsent attachments and in-memory-only drafts do not move between computers.
+**Disconnect current Main and revoke access** removes only the selected grant;
+if disconnected offline, also revoke it on that Main.
+
 On LAN, look for **Direct** in the phone connection details or the Main phone list. Android can check for changed private hints using bounded link-local discovery; QUIC still checks the fixed Main ID. If the network filters multicast and the old address no longer works, reconnect with a fresh invitation on the new LAN. The client revalidates when foregrounded and retries transient failures without replaying chat requests. No background availability guarantee is made.
 
 For remote use configure a [private Iroh relay](iroh.md#optional-self-hosted-relay) on Main. The phone uses only that private relay, not a default public service. Leave the paired app open while it can still reach Main: authenticated hints refresh on connection, resume and approximately every 20 seconds in the foreground. A phone already out of reach cannot learn a new relay until it reconnects. The private relay roster includes paired phone endpoint IDs, not workbench grants. Remote revocation can lag local revocation during a relay management outage. With a working private relay, an authenticated connection can still optimize to a direct network path. Check **Relay** on a network without direct connectivity to confirm forwarding. LAN testing alone is not proof of cellular reachability.
@@ -320,12 +344,12 @@ new snapshots. No pending write is replayed.
 ### Encrypted local copies (Android over Iroh)
 
 **Settings → Main connection → Save recent chats and text drafts on this phone**
-is on by default. Turning it off deletes the dedicated device copy. The app uses
+is on by default. Turning it off deletes the local copies for all Mains. The app uses
 an Android Keystore key and private, backup-excluded storage. The copy is bound
 to the Main identity, phone identity and grant; it is not an authorization. It
 contains a bounded recent list (30 titles per Project, up to six lists), up to
 12 ordinary direct conversations (up to 40 recent text messages each), and up to
-24 text drafts (65,536 UTF-16 units each). A 2 MiB total limit may evict older
+24 text drafts (65,536 UTF-16 units each). A 2 MiB per-grant limit may evict older
 entries earlier. This is not a backup. Tool traces, file bytes, unsent file
 selections and streaming partial results are not restored. Older browser drafts
 are not imported into a new phone grant.
@@ -337,7 +361,8 @@ screen lock. Offline reading is text only, within 24 hours of the last successfu
 verification, for up to five minutes per unlock. It never enables API calls or
 sends. Leaving the app locks the reader. While offline, remote changes including
 revocation cannot be known immediately. Disconnecting locally or receiving a
-confirmed revocation removes the device copy and its key.
+confirmed revocation removes that grant's copy. The shared offline key is deleted
+when the last pairing is removed or local copies are disabled.
 
 The separate HTTP(S) client still tears down the chat on ordinary backgrounding.
 During a system picker it can retain the original file input and attachment draft

@@ -14,9 +14,13 @@ internal class OfflineQueue(private val worker: Executor) {
         worker.execute(action)
     }
 
-    @Synchronized fun invalidate(action: Runnable) {
+    fun invalidate(action: Runnable) = invalidate(null, action)
+
+    // Fence pending reads, writes and system prompts together, but keep an
+    // already-authorized online writer when removing a different saved Main.
+    @Synchronized fun invalidate(scope: String?, action: Runnable) {
         generation++
-        writer = null
+        if (scope == null || writer == scope) writer = null
         worker.execute(action)
     }
 

@@ -6,6 +6,7 @@ export interface PhoneTarget { kind: 'iroh'; endpointId: string; addresses: stri
 export interface IrohPairing { version: 2; target: PhoneTarget; code: string; expiresAt: string }
 export type PhonePath = 'direct' | 'relay' | 'connecting' | 'offline'
 export interface ShadowIroh {
+  discover?(options: { endpointIds: string[] }): Promise<{ endpointIds: string[] }>
   open(options: { target: PhoneTarget; create: boolean }): Promise<{ origin: string; peerId: string }>
   update(options: { target: PhoneTarget }): Promise<void>
   close(): Promise<void>

@@ -1,5 +1,9 @@
 package app.shadow.mobile
 
+import java.net.SocketTimeoutException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -37,6 +41,47 @@ class IrohPolicyTest {
             "https://relay.iroh.network", "https://iroh.link", "https://x.number0.net.", "https://iroh.com")) {
             assertTrue(url, runCatching { IrohTarget.privateRelay(url) }.isFailure)
         }
+    }
+
+    @Test fun discoveryValidatesBeforeDeduplicating() {
+        val id = "ab".repeat(32)
+        val other = "cd".repeat(32)
+        fun parse(vararg values: Any?) = IrohDiscovery.endpointIds(values.size) { values[it] }
+        assertEquals(listOf(id, other), parse(id, other, id))
+        assertEquals(listOf(id), IrohDiscovery.endpointIds(8) { id })
+        for (count in listOf(0, 9)) {
+            assertThrows(IllegalArgumentException::class.java) { IrohDiscovery.endpointIds(count) { id } }
+        }
+        for (bad in listOf(null, 1, id.uppercase(), id.drop(1), "z".repeat(64), "$id\n")) {
+            assertThrows(IllegalArgumentException::class.java) { parse(id, bad) }
+        }
+    }
+
+    @Test fun discoveryProbesConcurrentlyAndReturnsOnlyMatchingIdsInOrder() = runBlocking {
+        val ids = List(4) { it.toString().repeat(64) }
+        val started = CountDownLatch(ids.size)
+        val found = IrohDiscovery.probe(ids, { "wifi" }) { link, id ->
+            assertEquals("wifi", link)
+            started.countDown()
+            assertTrue(started.await(3, TimeUnit.SECONDS))
+            when (id) {
+                ids[1] -> throw SocketTimeoutException()
+                ids[2] -> null
+                else -> "192.168.1.42:43972"
+            }
+        }
+        assertEquals(listOf(ids.first(), ids.last()), found)
+    }
+
+    @Test fun discoveryRequiresTheSameLanAtCompletion() = runBlocking {
+        val ids = listOf("a".repeat(64))
+        assertTrue(IrohDiscovery.probe<String>(ids, { null }) { _, _ -> throw AssertionError("unexpected probe") }.isEmpty())
+        var network = "first"
+        val found = IrohDiscovery.probe(ids, { network }) { _, _ ->
+            network = "second"
+            "192.168.1.42:43972"
+        }
+        assertTrue(found.isEmpty())
     }
 
     @Test fun discoveryMatchesMainAndRejectsStaleOrForeignHints() {

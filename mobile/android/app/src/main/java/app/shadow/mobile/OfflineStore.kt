@@ -4,19 +4,17 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
+import app.shadow.mobile.OfflineFiles.Companion.ALIAS
 import java.io.DataInputStream
-import java.io.File
 import java.io.FileNotFoundException
 import java.security.KeyStore
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 
 internal class OfflineStore(private val context: Context) {
-    private companion object {
-        const val ALIAS = "app.shadow.mobile.offline.v1"
+    private val files by lazy {
+        OfflineFiles(checkNotNull(context.noBackupFilesDir)) { AtomicFile(it).openRead() }
     }
-
-    private fun file() = AtomicFile(File(checkNotNull(context.noBackupFilesDir), ALIAS))
     private fun store() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 
     private fun key(create: Boolean): SecretKey {
@@ -49,13 +47,13 @@ internal class OfflineStore(private val context: Context) {
 
     fun read(scope: String): String? {
         if (!paired()) return null
-        return OfflineEnvelope.open(scope, record(file()) ?: return null) { key(false) }
+        return OfflineEnvelope.open(scope, record(AtomicFile(files.resolve(scope))) ?: return null) { key(false) }
     }
 
     fun write(scope: String, value: Any?) {
         check(paired())
         val bytes = OfflineEnvelope.seal(scope, value) { key(true) }
-        val file = file()
+        val file = AtomicFile(files.prepareWrite(scope))
         val output = file.startWrite()
         try {
             output.write(bytes)
@@ -68,15 +66,15 @@ internal class OfflineStore(private val context: Context) {
         check(bytes.contentEquals(record(file)))
     }
 
+    fun remove(scope: String) = files.remove(scope)
+
     fun clear() {
         try {
             val store = store()
             store.deleteEntry(ALIAS)
             check(!store.containsAlias(ALIAS))
         } finally {
-            val file = file()
-            file.delete()
-            check(listOf("", ".bak", ".new").none { File(file.baseFile.path + it).exists() })
+            files.clear()
         }
     }
 }

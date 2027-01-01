@@ -11,8 +11,15 @@ internal object OfflineEnvelope {
     private const val HEADER = SCOPE + IV
     private const val TAG = 16
     private const val LIMIT = 2 * 1024 * 1024
+    const val MIN_RECORD = HEADER + TAG
     const val MAX_RECORD = HEADER + LIMIT + TAG
     private val digest = Regex("[0-9a-f]{64}")
+
+    fun scopeHeader(input: java.io.DataInputStream): String? {
+        val header = ByteArray(SCOPE)
+        input.readFully(header)
+        return header.decodeToString().takeIf(digest::matches)
+    }
 
     fun requireScope(value: Any?): String {
         require(value is String && digest.matches(value))
@@ -37,7 +44,7 @@ internal object OfflineEnvelope {
 
     fun open(scope: String, record: ByteArray, key: () -> SecretKey): String? {
         val aad = requireScope(scope).toByteArray()
-        require(record.size in HEADER + TAG..MAX_RECORD)
+        require(record.size in MIN_RECORD..MAX_RECORD)
         if (!aad.contentEquals(record.copyOfRange(0, SCOPE))) return null
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(TAG * 8, record, SCOPE, IV))

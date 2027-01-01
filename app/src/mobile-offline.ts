@@ -5,6 +5,7 @@ export interface OfflineBridge {
   read(options: { scope: string }): Promise<{ value: string | null }>
   unlock(options: { scope: string }): Promise<{ value: string | null }>
   write(options: { scope: string; value: string }): Promise<void>
+  remove?(options: { scope: string }): Promise<void>
   clear(): Promise<void>
 }
 export type OfflineLine = { role: 'user' | 'assistant'; text: string }
@@ -74,18 +75,20 @@ export function createMobileOffline(session: MobileSession, bridge: OfflineBridg
     if (!dirty || !scope || !enabled.value) return queue
     dirty = false
     const ticket = epoch
-    // Prefer drafts over old message windows. Never save a truncated draft.
+    // A switch may reset the viewer before this queued write runs. Finish
+    // the departing grant's draft under its own scope, never its successor's.
+    const snapshot = copy, key = scope
     queue = queue.then(async () => {
-      if (epoch !== ticket) return
-      let value = JSON.stringify(copy)
+      if (!enabled.value) return
+      let value = JSON.stringify(snapshot)
       while (encoder.encode(value).length > MAX) {
-        if (copy.chats.length) copy.chats.pop()
-        else if (copy.lists.length) copy.lists.pop()
-        else if (copy.drafts.length > 1) copy.drafts.pop()
+        if (snapshot.chats.length) snapshot.chats.pop()
+        else if (snapshot.lists.length) snapshot.lists.pop()
+        else if (snapshot.drafts.length > 1) snapshot.drafts.pop()
         else throw new Error('Copy too large')
-        value = JSON.stringify(copy)
+        value = JSON.stringify(snapshot)
       }
-      await bridge.write({ scope, value })
+      await bridge.write({ scope: key, value })
       if (epoch === ticket) failed.value = false
     }).catch(() => { if (epoch === ticket) { failed.value = true; dirty = true } })
     return queue
@@ -168,6 +171,10 @@ export function createMobileOffline(session: MobileSession, bridge: OfflineBridg
   }
   return {
     enabled, ready, failed, reading, unlocking, unlockFailed, unlock, lock, setEnabled, flush,
+    async remove(grant: MobileCredentials) {
+      await queue
+      await bridge.remove?.({ scope: await grantScope(grant) })
+    },
     reconcileProjects(ids: readonly string[]) {
       if (!ready.value || !ids.every(idOk)) return
       const allowed = new Set(ids)

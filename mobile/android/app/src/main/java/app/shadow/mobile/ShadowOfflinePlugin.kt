@@ -73,10 +73,18 @@ class ShadowOfflinePlugin : Plugin() {
     }
 
     @PluginMethod
-    fun clear(call: PluginCall) {
-        queue.invalidate {
+    fun remove(call: PluginCall) {
+        val target = try { scope(call) } catch (_: Exception) { return reject(call) }
+        erase(call, target)
+    }
+
+    @PluginMethod
+    fun clear(call: PluginCall) = erase(call, null)
+
+    private fun erase(call: PluginCall, target: String?) {
+        queue.invalidate(target) {
             try {
-                store.clear()
+                if (target == null) store.clear() else store.remove(target)
                 call.resolve()
             } catch (_: Exception) { reject(call) }
         }

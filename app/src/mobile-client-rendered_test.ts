@@ -37,6 +37,7 @@ function component(path: string): Component {
       : id.endsWith('/useHistoryImage.ts') ? historyImages
       : id.endsWith('/mobile-policy.ts') ? mobilePolicy
       : id.endsWith('/io/bridge.ts') ? ioBridge
+      : id === './MobileMainPicker.vue' ? { default: component(id) }
       : id.endsWith('/HoverInfo.vue') ? { default: defineComponent({ inheritAttrs: false, setup: (_, { slots }) => () => slots.default?.({ triggerProps: {} }) }) }
       : id.endsWith('.vue') ? { default: defineComponent({ render: () => null }) } : require(id), module, module.exports,
   )
@@ -114,6 +115,89 @@ test('rendered mobile connection clears pairing code at submission and exposes e
   assert.match(view.text(), /HTTPS origin/)
   assert.doesNotMatch(view.text(), /Set up Main|Set up Child|Administrator PIN/)
   assert.ok(view.nodes().find(node => node.props.role === 'alert'))
+})
+
+function savedSession(t: TestContext) {
+  const base = sessionFixture(t)
+  const home = { name: 'Desktop', id: 'a'.repeat(64) }
+  const work = { name: 'Desktop', id: 'b'.repeat(64) }
+  const session = {
+    ...base, supportsIroh: true, mains: ref([home, work]), currentMain: ref(home.id),
+    addMain: t.mock.fn(async () => { base.busy.value = false; base.view.value = 'pairing' }),
+    selectMain: t.mock.fn(async (_id: string) => {}),
+    pair: t.mock.fn(async (..._args: unknown[]) => {}),
+    disconnect: t.mock.fn(async () => {}),
+  }
+  return { session, home, work }
+}
+
+test('loading hides saved names before selection and initial encrypted pairing offers an optional alias', async t => {
+  const { session } = savedSession(t)
+  session.currentMain.value = ''
+  const view = mount(t, './MobileConnection.vue', { session })
+  assert.doesNotMatch(view.text(), /Desktop|Saved Mains|Add Main/)
+  session.mains.value = []
+  session.view.value = 'pairing'
+  await nextTick()
+  assert.ok(view.nodes().some(node => node.props.id === 'allow-lan-http'))
+  assert.ok(view.nodes().some(node => node.props.id === 'main-name' && !node.props.required))
+})
+
+test('saved encrypted Mains are selectable during loading, failure and pairing without disconnecting', async t => {
+  const { session, work } = savedSession(t)
+  session.busy.value = true
+  session.retrying.value = true
+  const view = mount(t, './MobileConnection.vue', { session })
+  assert.doesNotMatch(view.text(), /a{64}/)
+  assert.ok(!view.find('button', 'bbbbbbbb').props.disabled)
+  await view.find('button', 'bbbbbbbb').props.onClick()
+  assert.deepEqual(session.selectMain.mock.calls[0]!.arguments, [work.id])
+  session.view.value = 'paused'
+  await nextTick()
+  assert.doesNotMatch(view.text(), /Desktop|Saved Mains|Add Main/)
+  session.view.value = 'error'
+  await nextTick()
+  assert.ok(view.find('button', 'aaaaaaaa'))
+  await view.find('button', 'Add Main').props.onClick()
+  await nextTick()
+  assert.equal(session.disconnect.mock.callCount(), 0)
+  assert.equal(view.nodes().some(node => node.props.id === 'allow-lan-http'), false)
+  const submit = async (value: string) => {
+    view.find('textarea').props['onUpdate:modelValue'](value)
+    await nextTick()
+    await view.find('form').props.onSubmit({ preventDefault() {} })
+    await flush()
+  }
+  const code = 'abcd'.repeat(6)
+  await submit(`https://main.example ${code}`)
+  assert.match(view.text(), /Only encrypted Android invitations/)
+  await submit(`http://192.168.1.10 ${code}`)
+  assert.equal(session.pair.mock.callCount(), 0)
+  const target = { kind: 'iroh', endpointId: 'c'.repeat(64), addresses: ['192.168.1.2:4321'] }
+  const alias = view.nodes().find(node => node.props.id === 'main-name')!
+  assert.equal(alias.props.maxlength, '32')
+  alias.props['onUpdate:modelValue'](' Office ')
+  await submit(`Shadow-Phone/2 ${JSON.stringify({ version: 2, target, code, expiresAt: new Date(Date.now() + 60000).toISOString() })}`)
+  assert.deepEqual(session.pair.mock.calls[0]!.arguments, [target, code, false, 'Office'])
+  session.busy.value = true
+  await nextTick()
+  assert.equal(view.find('button', 'bbbbbbbb').props.disabled, true)
+})
+
+test('connected panel separates switching and adding from revoking the current Main', async t => {
+  const { session } = savedSession(t)
+  session.view.value = 'connected'
+  const view = mount(t, './MobileConnection.vue', { session, connected: true })
+  assert.equal(view.find('button', 'aaaaaaaa').props.disabled, true)
+  assert.ok(view.find('button', 'Add Main'))
+  assert.ok(view.find('button', 'Disconnect current Main'))
+  await view.find('button', 'bbbbbbbb').props.onClick()
+  assert.equal(session.selectMain.mock.callCount(), 1)
+  assert.equal(session.disconnect.mock.callCount(), 0)
+  session.mains.value = Array.from({ length: 8 }, (_, i) => ({ id: String(i).repeat(64), name: `Main ${i}` }))
+  await nextTick()
+  assert.doesNotMatch(view.text(), /Add Main/)
+  assert.match(view.text(), /up to 8 Mains/)
 })
 
 test('rendered connected UI always offers reconnect and disconnect with remote execution explanation', async t => {

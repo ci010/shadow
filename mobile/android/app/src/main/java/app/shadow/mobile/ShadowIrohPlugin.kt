@@ -1,6 +1,7 @@
 package app.shadow.mobile
 
 import android.Manifest
+import android.net.ConnectivityManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -16,6 +17,7 @@ import com.getcapacitor.annotation.CapacitorPlugin
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.json.JSONArray
 
 @CapacitorPlugin(name = "ShadowIroh", permissions = [
     Permission(alias = "notice", strings = [Manifest.permission.POST_NOTIFICATIONS])
@@ -42,6 +44,16 @@ class ShadowIrohPlugin : Plugin() {
                 call.reject("Iroh unavailable on this device.", "IROH_UNAVAILABLE")
             }
         }
+    }
+
+    @PluginMethod
+    fun discover(call: PluginCall) = submit(call) {
+        require(call.data.length() == 1)
+        val input = call.data.getJSONArray("endpointIds")
+        val ids = IrohDiscovery.endpointIds(input.length()) { input.get(it) }
+        val manager = context.getSystemService(ConnectivityManager::class.java)
+        val found = if (manager == null) emptyList() else IrohDiscovery.discover(manager, ids)
+        JSObject().apply { put("endpointIds", JSONArray(found)) }
     }
 
     @PluginMethod

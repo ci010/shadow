@@ -38,10 +38,17 @@ export async function startMobileClient() {
   const originalFetch = globalThis.fetch
   const restoreCapture = installMobileCaptureRestriction()
   const bridge = Capacitor.isPluginAvailable?.('ShadowIroh') ? registerPlugin<ShadowIroh>('ShadowIroh') : undefined
-  const session = createMobileSession(registerPlugin<CredentialStore>('ShadowCredentials'), originalFetch.bind(globalThis), bridge)
+  let offline: ReturnType<typeof createMobileOffline> | undefined
+  const session = createMobileSession(registerPlugin<CredentialStore>('ShadowCredentials'), originalFetch.bind(globalThis), bridge, {
+    async removeOffline(grant) { await offline?.remove(grant) },
+    resetNavigation() {
+      // Never open an old host's project/session route against the new Main.
+      void router.replace('/chat')
+    },
+  })
   const updates = Capacitor.isPluginAvailable?.('ShadowUpdates') ? registerPlugin<ShadowUpdates>('ShadowUpdates') : undefined
   const stopResidency = installMobileResidency(session, bridge)
-  const offline = bridge && Capacitor.isPluginAvailable?.('ShadowOffline')
+  offline = bridge && Capacitor.isPluginAvailable?.('ShadowOffline')
     ? createMobileOffline(session, registerPlugin<OfflineBridge>('ShadowOffline')) : undefined
   const adapter = createMobileFetch({
     fetch: originalFetch.bind(globalThis), credentials: session.credentials,
@@ -115,7 +122,7 @@ export async function startMobileClient() {
     if (updates) connection.provide(mobileUpdatesKey, updates)
     connection.use(i18n).provide(mobileSessionKey, session).mount(connectionRoot)
   }
-  const stopView = watch(session.view, view => {
+  const stopView = watch([session.view, session.currentMain], ([view]) => {
     const connected = view === 'connected'
     if (chat && (!chat.matches() || (!connected && !session.preserveChat.value))) {
       chat.unmount(); chat = undefined
