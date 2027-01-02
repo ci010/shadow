@@ -114,15 +114,13 @@ test('add office from an unreachable legacy Main without losing home, then match
   assert.deepEqual(state.deleted, [])
 })
 
-test('ambiguous, unknown or absent replies retain the selection; picker and manual switch do not rematch', async t => {
+test('multiple local replies keep a local selection; picker and manual switch do not rematch', async t => {
   const { state, boot } = fixture(t)
   const { session } = boot()
   await session.load(); await session.addMain(); await session.pair(target(office), code)
-  for (const found of [[home, office], [phone], []]) {
-    state.found = found
-    await resume(session)
-    assert.equal(session.currentMain.value, office)
-  }
+  state.found = [home, office]
+  await resume(session)
+  assert.equal(session.currentMain.value, office)
   state.found = [home]
   const done = session.beginFilePicker()
   await resume(session); done()
@@ -130,8 +128,67 @@ test('ambiguous, unknown or absent replies retain the selection; picker and manu
   state.found = [office]
   await session.selectMain(home)
   assert.equal(session.currentMain.value, home)
-  assert.equal(state.probes, 3)
+  assert.equal(state.probes, 1)
   assert.deepEqual(state.deleted, [])
+})
+
+for (const relays of [[], [home], [home, office]]) test(`no LAN reply with ${relays.length} relays waits for a choice before dialing`, async t => {
+  const { state, boot, bridge } = fixture(t)
+  const previous = state.saved = JSON.stringify({ format: 'shadow-iroh-mains-v1', mains: [office, home].map(id => ({
+    name: id === home ? 'Home' : 'Office', grant: { ...grant(id), target: { ...target(id),
+      ...(relays.includes(id) ? { relayUrl: 'https://relay.example' } : {}) } },
+  })) })
+  const open = t.mock.method(bridge, 'open')
+  const { session } = boot()
+  await session.load()
+  session.online(); await setImmediate()
+  assert.equal(session.view.value, 'choosing')
+  assert.equal(session.credentials(), undefined)
+  assert.equal(session.currentMain.value, '')
+  assert.equal(session.busy.value, false)
+  assert.equal(open.mock.callCount(), 0)
+  assert.deepEqual(state.checks, [])
+  assert.equal(state.saved, previous)
+  assert.deepEqual(session.mains.value.filter(row => row.relay).map(row => row.id).sort(), relays)
+  assert.doesNotMatch(JSON.stringify(session.mains.value), /relay.example|synthetic-token/)
+  state.offline = home
+  await session.selectMain(home)
+  assert.equal(session.view.value, 'error')
+  session.online(); await setImmediate()
+  assert.deepEqual(state.checks, [home, home])
+  assert.equal(state.probes, 1)
+  await session.selectMain(office)
+  assert.equal(session.view.value, 'connected')
+  const prior = session.signal()
+  const attempts = open.mock.callCount()
+  await resume(session)
+  assert.ok(prior.aborted)
+  assert.equal(session.view.value, 'choosing')
+  assert.equal(state.opened, '')
+  assert.equal(open.mock.callCount(), attempts)
+  assert.deepEqual(state.deleted, [])
+  await session.addMain()
+  assert.equal(session.view.value, 'pairing')
+  assert.equal(session.mains.value.length, 2)
+})
+
+test('failed discovery or a foreign reply cannot start a remote connection; a later LAN match can', async t => {
+  const { state, bridge, boot } = fixture(t)
+  const { session } = boot()
+  await session.load(); await session.addMain(); await session.pair(target(office), code)
+  const discover = bridge.discover
+  bridge.discover = async () => { throw new Error('discovery unavailable') }
+  await resume(session)
+  assert.equal(session.view.value, 'choosing')
+  bridge.discover = discover
+  state.found = [phone]
+  await resume(session)
+  assert.equal(session.view.value, 'choosing')
+  assert.deepEqual(state.checks, [home])
+  state.found = [office]
+  await resume(session)
+  assert.equal(session.view.value, 'connected')
+  assert.equal(session.currentMain.value, office)
 })
 
 test('pairing rejection, cleartext fallback and failed secure write cannot overwrite a saved grant', async t => {

@@ -143,6 +143,20 @@ test('loading hides saved names before selection and initial encrypted pairing o
   assert.ok(view.nodes().some(node => node.props.id === 'main-name' && !node.props.required))
 })
 
+test('remote chooser shows saved relay configuration without claiming reachability or starting a retry', async t => {
+  const { session, work } = savedSession(t)
+  session.currentMain.value = ''
+  session.view.value = 'choosing'
+  session.mains.value = session.mains.value.map(row => ({ ...row, relay: row === session.mains.value[1] }))
+  const view = mount(t, './MobileConnection.vue', { session })
+  assert.match(view.text(), /Choose a Main/)
+  assert.doesNotMatch(view.text(), /Checking the secure connection|Disconnect|Retry|Current Main|Phone pairing details/)
+  assert.ok(view.find('button', 'No relay configured'))
+  assert.equal(session.selectMain.mock.callCount(), 0)
+  await view.find('button', 'Relay configured').props.onClick()
+  assert.deepEqual(session.selectMain.mock.calls[0]!.arguments, [work.id])
+})
+
 test('saved encrypted Mains are selectable during loading, failure and pairing without disconnecting', async t => {
   const { session, work } = savedSession(t)
   session.busy.value = true

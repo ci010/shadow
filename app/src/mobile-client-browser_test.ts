@@ -284,6 +284,11 @@ test('native boot gates browser preview, pairs securely, and unmounts on backgro
         await win.webContents.executeJavaScript('window.__mobile.shell=document.querySelector(".app-shell");window.__mobile.local="a".repeat(64);window.__mobile.state({isActive:false});window.__mobile.state({isActive:true})');
         await wait(win,'window.__mobile.sockets[7]?.subscribed && window.__mobile.peer===window.__mobile.local');
         assert(await win.webContents.executeJavaScript('window.__mobile.sockets[6].closed && !window.__mobile.shell.isConnected && ["a-home","b-office"].every(n=>window.__mobile.stored.includes(n))'));
+        await win.webContents.executeJavaScript('window.__mobile.local=null;window.__mobile.state({isActive:false});window.__mobile.state({isActive:true})');
+        await wait(win,'document.querySelector("#mobile-auth-title")?.innerText==="Choose a Main" && !window.__mobile.peer && window.__mobile.sockets[7].closed');
+        assert(await win.webContents.executeJavaScript('window.__mobile.sockets.length===8 && !document.querySelector(".app-shell, #phone-pairing, .main-list [aria-current]")'));
+        await win.webContents.executeJavaScript('[...document.querySelectorAll(".main-list button")].find(b=>b.textContent.includes("b-office")).click()');
+        await wait(win,'window.__mobile.sockets[8]?.subscribed && window.__mobile.peer==="b".repeat(64)');
         await win.loadURL(process.env.MOBILE_FIXTURE_URL+'__mobile?admin=1');
         await wait(win,'document.body.innerText.includes("Phone listener is on")');
         await win.webContents.executeJavaScript('[...document.querySelectorAll("button")].find(b=>b.textContent.includes("Create phone pairing code")).click()');

@@ -36,8 +36,8 @@
   <main v-else class="mobile-auth-shell">
     <section class="mobile-auth-panel" aria-labelledby="mobile-auth-title" :aria-busy="session.busy.value && !(hasSaved && session.view.value === 'loading')">
       <LanguageSelector />
-      <h1 id="mobile-auth-title">{{ session.view.value === 'pairing' ? t('Connect to Main') : session.view.value === 'error' ? t('Cannot connect to Main') : session.view.value === 'paused' ? t('Connection paused') : t('Connecting to Main') }}</h1>
-      <p>{{ t('This device is a Shadow client. Sessions and tasks run on your Main computer.') }}</p>
+      <h1 id="mobile-auth-title">{{ session.view.value === 'choosing' ? t('Choose a Main') : session.view.value === 'pairing' ? t('Connect to Main') : session.view.value === 'error' ? t('Cannot connect to Main') : session.view.value === 'paused' ? t('Connection paused') : t('Connecting to Main') }}</h1>
+      <p v-if="session.view.value !== 'choosing'">{{ t('This device is a Shadow client. Sessions and tasks run on your Main computer.') }}</p>
       <MobileMainPicker :session="session" />
       <form v-if="session.view.value === 'pairing'" @submit.prevent="pair">
         <template v-if="session.supportsIroh || hasSaved">
@@ -54,7 +54,7 @@
         <p v-if="session.error.value" class="connection-error" role="alert">{{ session.error.value }}</p>
         <button class="primary" type="submit" :disabled="session.busy.value || !pairingText.trim()">{{ session.busy.value ? t('Connecting…') : t('Connect device') }}</button>
       </form>
-      <template v-else>
+      <template v-else-if="session.view.value !== 'choosing'">
         <p v-if="session.error.value" class="connection-error" role="alert">{{ session.error.value }}</p>
         <p v-else role="status">{{ session.view.value === 'paused' ? t('Live updates are paused while the app is in the background.') : t('Checking the secure connection…') }}</p>
         <button v-if="offline?.enabled.value && session.offlineAllowed.value && session.view.value === 'error'" class="unlock-offline" :disabled="offline.unlocking.value" @click="offline.unlock()">{{ t('Unlock saved conversations') }}</button>

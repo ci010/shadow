@@ -18,10 +18,12 @@ function saved({ version, expiresAt, accessToken, target, peerId }: MobileCreden
 // neither a discovery reply nor a failed connection changes that preference.
 export function createMainProfiles(store: CredentialStore, parse: (value: string) => MobileCredentials) {
   let entries = new Map<string, Entry>()
-  const mains = shallowRef<{ id: string; name: string }[]>([])
+  const mains = shallowRef<{ id: string; name: string; relay: boolean }[]>([])
   const publish = (next: Map<string, Entry>) => {
     entries = next
-    mains.value = Array.from(next, ([id, entry]) => ({ id, name: entry.name || `Main · ${id.slice(0, 8)}` }))
+    mains.value = Array.from(next, ([id, entry]) => ({
+      id, name: entry.name || `Main · ${id.slice(0, 8)}`, relay: !!entry.grant.target?.relayUrl,
+    }))
   }
   function read(value: string) {
     const data = JSON.parse(value)
@@ -73,12 +75,16 @@ export function createMainProfiles(store: CredentialStore, parse: (value: string
       if (id) next.delete(id)
       await commit(next)
     },
-    async local(bridge: ShadowIroh) {
+    async local(bridge: ShadowIroh, current: string) {
       if (entries.size < 2 || !bridge.discover) return
       try {
         const { endpointIds } = await bridge.discover({ endpointIds: [...entries.keys()] })
-        if (Array.isArray(endpointIds) && endpointIds.length === 1) return get(endpointIds[0]!)
-      } catch { /* No multicast, older bridge, or changing networks: retain the last choice. */ }
+        if (!Array.isArray(endpointIds) || !endpointIds.every(id => entries.has(id))) return
+        // Never fall back to a remote Main. With several replies, retain
+        // the previous selection only when it too is on this LAN.
+        if (endpointIds.length === 1) return get(endpointIds[0]!)
+        if (endpointIds.includes(current)) return get(current)
+      } catch { /* No multicast or changing networks: ask before dialing. */ }
     },
   }
 }

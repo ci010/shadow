@@ -168,7 +168,7 @@ export function createMobileSession(store: CredentialStore, request: typeof fetc
   let matching = false
   const path = ref<PhonePath>()
   let routeTimer: ReturnType<typeof setTimeout> | undefined
-  const view = ref<'loading' | 'pairing' | 'connected' | 'paused' | 'error'>('loading')
+  const view = ref<'loading' | 'choosing' | 'pairing' | 'connected' | 'paused' | 'error'>('loading')
   const origin = ref('')
   const error = ref('')
   const resourceError = ref('')
@@ -373,11 +373,16 @@ export function createMobileSession(store: CredentialStore, request: typeof fetc
     try {
       if (credentials.target) {
         if (matching && !filePicker && bridge && profiles.mains.value.length > 1) {
-          const local = await profiles.local(bridge)
+          const local = await profiles.local(bridge, currentMain.value)
           if (id !== generation) return
-          if (local && local.target!.endpointId !== currentMain.value) {
-            switchTo(local)
+          if (!local) {
+            // Discovery cannot decide which remote workspace the user wants.
+            // Stop the previous tunnel and leave no active grant for retries.
+            switchTo()
+            view.value = 'choosing'
+            return
           }
+          if (local.target!.endpointId !== currentMain.value) switchTo(local)
         }
         credentials.origin = ''
         credentials.appOrigin ??= await phoneAppOrigin(credentials.target)
@@ -457,7 +462,7 @@ export function createMobileSession(store: CredentialStore, request: typeof fetc
     cleanup?.resetNavigation()
   }
   async function addMain() {
-    if (!canSwitch() || !bridge || !credentials?.target || profiles.mains.value.length >= mainLimit) return
+    if (!canSwitch() || !bridge || (!credentials?.target && view.value !== 'choosing') || profiles.mains.value.length >= mainLimit) return
     stop()
     adding = true
     switchTo()

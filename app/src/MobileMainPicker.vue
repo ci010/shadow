@@ -4,14 +4,19 @@
       <strong>{{ t('Saved Mains') }}</strong>
       <button v-if="!pairing && mains.length < mainLimit" type="button" @click="session.addMain()">{{ t('Add Main') }}</button>
     </div>
-    <p>{{ t('When you open or return to the app, it looks for a reachable Main. Adding or switching keeps your saved authorizations.') }}</p>
+    <p v-if="choosing">{{ t('Choose which Main to try. For remote access, select one with a configured relay.') }}</p>
+    <p v-else>{{ t('When you open or return to the app, it looks for a reachable Main. Adding or switching keeps your saved authorizations.') }}</p>
     <div class="main-list">
       <button v-for="main in mains" :key="main.id" type="button"
         :aria-current="main.id === session.currentMain?.value ? 'true' : undefined"
         :disabled="(pairing && session.busy.value) || (session.view.value === 'connected' && main.id === session.currentMain?.value)"
         @click="session.selectMain(main.id)">
-        <span><bdi>{{ main.name }}</bdi> <code v-if="!main.name.endsWith(main.id.slice(0, 8))">{{ main.id.slice(0, 8) }}</code></span>
-        <span v-if="main.id === session.currentMain?.value && !pairing">{{ t('Current Main') }}</span>
+        <span>
+          <bdi>{{ main.name }}</bdi> <code v-if="!main.name.endsWith(main.id.slice(0, 8))">{{ main.id.slice(0, 8) }}</code>
+          <small v-if="mains.length > 1">{{ main.relay ? t('Relay configured') : t('No relay configured') }}</small>
+        </span>
+        <span v-if="choosing">{{ t('Connect') }}</span>
+        <span v-else-if="main.id === session.currentMain?.value && !pairing">{{ t('Current Main') }}</span>
         <span v-else>{{ t('Switch') }}</span>
       </button>
     </div>
@@ -27,6 +32,7 @@ import type { MobileSession } from './mobile-client.ts'
 
 const props = defineProps<{ session: MobileSession }>()
 const mains = computed(() => props.session.mains?.value ?? [])
+const choosing = computed(() => props.session.view.value === 'choosing')
 const pairing = computed(() => props.session.view.value === 'pairing')
 </script>
 
@@ -41,7 +47,8 @@ button { min-height: 48px; padding: 8px 12px; font: inherit; text-align: start; 
 .main-list button[aria-current] { background: var(--c-selection-bg); }
 .main-list span:first-child { color: var(--c-text); overflow-wrap: anywhere; }
 .main-list span:last-child { flex: none; }
-code { font-size: 12px; color: var(--c-text-secondary); }
+small { display: block; margin-top: 4px; }
+code, small { font-size: 12px; color: var(--c-text-secondary); }
 button:not(:disabled):hover { background: var(--c-bg-muted); }
 button:disabled { color: var(--c-text-secondary); cursor: default; }
 button:focus-visible { outline: 2px solid var(--c-primary); outline-offset: -2px; }

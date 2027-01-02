@@ -33,8 +33,13 @@ The separate HTTP(S) mode remains single-Main; it does not participate in discov
 With multiple pairings, on launch or foreground return the phone checks only
 saved endpoint IDs on the active Wi-Fi or Ethernet link. A unique reply takes
 priority over the previous Main, even if the previous one has a private relay.
-If none or several respond, it keeps the current selection (last verified Main
-at startup). Use **Saved Mains** to switch manually if the LAN blocks multicast.
+If several respond, the current Main (last verified Main at startup) is kept
+only if it also replied. Otherwise, including on cellular or when multicast is
+blocked, **Choose a Main** appears before a new connection is attempted. Even
+if only one Main has a relay, tap the one you want. Relay labels describe the
+saved configuration, not live availability. Only the selected Main is tried;
+retries do not switch to another Main. With just one pairing, normal automatic
+reconnection is unchanged.
 No MAC address, Wi-Fi name, location permission or IP-based trust is required.
 Discovery only selects a candidate: the pinned Iroh peer and the corresponding
 phone authorization must still verify before the workbench opens. Returning
