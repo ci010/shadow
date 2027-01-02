@@ -390,7 +390,8 @@ selections and streaming partial results are not restored. Older browser drafts
 are not imported into a new phone grant.
 
 With the same authorization, the app can show a read-only saved preview while
-refreshing an available conversation. If Main verification fails transiently
+refreshing an available conversation. Cached text uses the same Markdown renderer
+and message bubbles as live history. If Main verification fails transiently
 after checking the pinned bridge, **Unlock saved conversations** uses the system
 screen lock. Offline reading is text only, within 24 hours of the last successful
 verification, for up to five minutes per unlock. It never enables API calls or

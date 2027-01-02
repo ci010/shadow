@@ -115,13 +115,14 @@
             <p v-else class="timeline-limit">{{ t('History window limit reached. Use history navigation to read earlier segments.') }}</p>
             <span v-if="loadingHistory" class="sr-only" role="status">{{ t('Loading older messages…') }}</span>
           </div>
-          <section v-if="mobilePreview?.length" class="saved-preview">
-            <p role="status">{{ t('Saved preview · Loading conversation…') }}</p>
-            <article v-for="(line, index) of mobilePreview" :key="index">
-              <header>{{ line.role === 'user' ? t('User message') : t('Assistant message') }}</header>
-              <div dir="auto">{{ line.text }}</div>
+          <template v-if="mobilePreview?.length">
+            <p class="saved-preview-status" role="status">{{ t('Saved preview · Loading conversation…') }}</p>
+            <article v-for="(line, index) of mobilePreview" :key="index" class="chat-bubble"
+              :class="line.role === 'user' ? 'chat-user' : 'chat-assistant'"
+              :aria-label="line.role === 'user' ? t('User message') : t('Assistant message')">
+              <MarkdownContent class="chat-content prose" :text="line.text" :render-content="renderMarkdown" />
             </article>
-          </section>
+          </template>
           <ConversationSkeleton v-else-if="loadingHistory && messages.length === 0"
             :active="visible && conversationDocumentVisible && chatRouteActive" />
           <div v-else-if="!loadingHistory && messages.length === 0 && !runResult && !composerError && !hasPreview" class="conversation-empty">{{ isExecution ? t('No execution trace yet.') : channelConversation ? t('Messages from this channel will appear here.') : canStartTurn ? t('No messages yet. Send one below.') : t('No messages yet.') }}</div>
@@ -5022,11 +5023,7 @@ function resendLastMessage() {
 </script>
 
 <style scoped>
-.saved-preview { color: var(--c-text-body); font-size: .8rem; line-height: 1.5; }
-.saved-preview p, .saved-preview header { color: var(--c-text-muted); font-size: 12px; }
-.saved-preview p { position: sticky; top: 0; padding-block: 6px; background: var(--c-bg); }
-.saved-preview article { padding: 8px 12px; margin-block: 8px; background: var(--c-bg-card); }
-.saved-preview article div { white-space: pre-wrap; overflow-wrap: anywhere; }
+.saved-preview-status { position: sticky; top: 0; z-index: 1; padding-block: 6px; background: var(--c-bg); color: var(--c-text-muted); font-size: 12px; }
 .chat-workspace {
   position: relative;
   display: grid;
