@@ -33,19 +33,25 @@ test('Electron main bundle loads without startup and sandbox preload stays stand
       const main = await import(${JSON.stringify(pathToFileURL(join(out, 'main.js')).href)});
       if (typeof main.secureWebPreferences !== 'function') throw Error('main export missing');
     `], { cwd: root, stdio: 'pipe', env: { ...process.env, SHADOW_DESKTOP_DISABLE_AUTO_START: '1' } })
-    let exposed: any
+    const bridges = new Map<string, unknown>()
     const ipcRenderer = { on() {}, removeListener() {}, invoke() { return Promise.resolve() } }
     runInNewContext(preload, {
+      process: { argv: [] },
       require(name: string) {
         assert.equal(name, 'electron')
         return { ipcRenderer, contextBridge: { exposeInMainWorld(name: string, api: unknown) {
-          assert.equal(name, 'shadowDesktop'); exposed = api
+          assert.ok(!bridges.has(name), `Duplicate bridge: ${name}`)
+          bridges.set(name, api)
         } } }
       },
       window: { addEventListener() {}, removeEventListener() {} },
       document: { addEventListener() {}, removeEventListener() {} },
       navigator: { userActivation: { isActive: false } },
     })
+    assert.deepEqual([...bridges.keys()].sort(), ['shadowDesktop', 'shadowDownloads'])
+    const downloads = bridges.get('shadowDownloads') as Record<string, unknown>
+    for (const method of ['begin', 'append', 'finish', 'cancel', 'reveal']) assert.equal(typeof downloads[method], 'function')
+    const exposed = bridges.get('shadowDesktop') as any
     assert.equal(typeof exposed.bootstrap.ensureRuntime, 'function')
     assert.equal(typeof exposed.windowControls.minimize, 'function')
     if (process.platform !== 'linux' || process.env.DISPLAY || process.env.WAYLAND_DISPLAY) {

@@ -2770,6 +2770,7 @@ export async function createProjectRuntime(
       () => evalBridge.shutdown(),
       () => { conventions.close(); initiatives.close() },
       () => automationReplies.close(),
+      () => clientDiagnostics.close(),
       () => readProgress.close(),
       () => skillRecall.close(),
       () => stats.close(),
