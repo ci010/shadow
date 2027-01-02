@@ -12,6 +12,7 @@ import { DeferredCalls } from './deferred-calls.ts'
 import { withAbort } from './with-abort.ts'
 import { lastRealtimeMode, realtimeAnswer, realtimeOptions, realtimeRequest } from './realtime-agent.ts'
 import { RealtimeDesktopTurn } from './realtime-desktop-turn.ts'
+import { hubAnswer, prepareHubRequest, type HubRow, type HubProposal } from './realtime-hub.ts'
 import { assertRealtimeDesktopScope, assertRealtimeInput } from './input.ts'
 import { canPreviewGeneration, GenerationDraft } from './generation-preview.ts'
 import type { LlmRuntimeConfig } from '../agent/llm-config.ts'
@@ -518,7 +519,7 @@ export abstract class BaseSession {
     this.state.executionStatus = fact.status
     // Stopping a tool-free microphone turn is final. There is no operation to
     // recover, and a stale Continue prompt would block the next voice capture.
-    const terminalRealtime = fact.realtime && (fact.status === 'cancelled' || lastRealtimeMode(this.messages) === 'desktop')
+    const terminalRealtime = fact.realtime && (this.state.realtimeHub || fact.status === 'cancelled' || lastRealtimeMode(this.messages) === 'desktop')
     if (this.state.mode === 'session' && !fact.reported && fact.status !== 'completed' && !terminalRealtime
       && this.messages.some(message => message.role !== 'system')) {
       this.state.recovery = { id: fact.turnId, reason: fact.status === 'cancelled' ? 'stopped' : 'failed',
@@ -732,6 +733,8 @@ export abstract class BaseSession {
           toolCall: { name, arguments: args }, content: name, done: false })
       },
       settled: async (id, name, args, summary) => {
+        // Cancellation may mask a device's uncertain result in the outer catch.
+        if (this.state.realtimeHub && summary === 'Interrupted or unconfirmed; do not replay') this.failHub(input.id, true)
         try {
           // Persist only a closed, audit-only pair. A crash must never turn
           // a streamed desktop operation into a resumable general tool call.
@@ -756,17 +759,30 @@ export abstract class BaseSession {
     return content
   }
 
+  hubRows?: () => Promise<HubRow[]>
+  hubProposal?: HubProposal & { id: string }
+  hubFailure?: { requestId: string; message: string }
+
+  protected failHub(requestId: string, unknown = false) {
+    this.hubProposal = undefined
+    this.hubFailure ??= { requestId, message: unknown
+      ? '操作结果不明，请先检查设备状态，避免重复执行。' : '实时请求失败，请检查模型或设备状态。' }
+    return this.hubFailure.message
+  }
+
   /** Independent single-decision voice runtime. It shares turn settlement,
    * delivery, cancellation and usage accounting, but no general tool dispatch,
    * handoff, automatic planning, media ingestion or provider continuation. */
-  private async runRealtime(llm: LlmRuntimeConfig, signal: AbortSignal, turnId: string, address: ReturnType<typeof inputContext>) {
+  private async runRealtime(llm: LlmRuntimeConfig, signal: AbortSignal, turnId: string, address: ReturnType<typeof inputContext>, originalText: string) {
     if (address.channel !== 'web' || !address.admin || address.isGroup || this.tools.boundary || this.state.mode !== 'session'
       || this.state.channelBoundary || this.messagePersistenceFailed || pendingToolCalls(this.messages).length) {
       throw new Error('Realtime requires an available private Web conversation.')
     }
     const { messages, options } = realtimeRequest(this.messages, llm)
+    const rows = this.state.realtimeHub ? await this.hubRows?.() ?? [] : undefined
+    if (rows) prepareHubRequest(messages, rows)
     const context = this.responseContext
-    using draft = canPreviewGeneration(this.state, address.channel)
+    using draft = !rows && canPreviewGeneration(this.state, address.channel)
       ? this.beginPreview(turnId, context?.responseId ?? `${turnId}:0`, signal) : undefined
     const budget = new InferenceBudget(this.tools.inferenceRequestLimit)
     const dispatch = () => {
@@ -788,12 +804,13 @@ export abstract class BaseSession {
     })
     signal.throwIfAborted()
     this.tools.assertSnapshot?.()
-    const content = realtimeAnswer(response)
+    const { content, proposal } = rows ? hubAnswer(response, rows, originalText) : { content: realtimeAnswer(response) }
     const assistant: ChatMessage = { role: 'assistant', realtime: true, content, usage: response.usage, responseContext: context }
     // A short voice request must not replace the token estimate used by General.
     await this.persistMessages(llm, assistant)
     signal.throwIfAborted()
     if (this.messagePersistenceFailed) throw new Error('Realtime answer could not be saved.')
+    this.hubProposal = proposal && { ...proposal, id: address.messageId }
     this.emitOutbound({ event: 'response', channel: address.channel, chatId: address.chatId,
       replyTo: address.platformMessageId, content, done: true, usage: response.usage, responseContext: context }, signal)
     this.acceptedReplyAt = this.savedAssistantTimes.get(assistant)
@@ -1804,7 +1821,7 @@ export abstract class BaseSession {
 
       if (replay === 'desktop') throw new Error('Desktop actions cannot be replayed. Check the screen and give a fresh instruction.')
       if (realtime && !desktop) {
-        fact.content = await this.runRealtime(llm, signal, queryId, msg)
+        fact.content = await this.runRealtime(llm, signal, queryId, msg, input.kind === 'message' ? input.content : '')
         return fact
       }
 
@@ -1863,6 +1880,15 @@ export abstract class BaseSession {
         : await this.runLlmLoop(executionContext, llm, signal, queryId, kickoff, followUpPhase(input.source), fact)
     } catch (err) {
       if ((kickoff || workNotice) && !started) throw err
+      // Never expose provider payloads, device details or tool arguments on the
+      // hub's status, realtime stream, failure event or turn receipt.
+      if (this.state.realtimeHub && (!signal.aborted || err instanceof ToolOutcomeUnknownError || this.hubFailure)) {
+        fact.status = 'failed'
+        fact.error = this.failHub(input.id, err instanceof ToolOutcomeUnknownError)
+        this.emitOutbound({ channel: msg.channel, chatId: msg.chatId, replyTo: msg.platformMessageId,
+          event: 'response', done: true, content: fact.error, inferenceError: !(err instanceof ToolOutcomeUnknownError) })
+        return fact
+      }
       if (signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
         fact.status = 'cancelled'
         if (!silent && !this.tools.boundary) {

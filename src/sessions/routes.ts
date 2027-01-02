@@ -1,6 +1,7 @@
 import { serveDeleteFile } from '../gateway/delete-file.ts'
 import { serveEditableText } from '../gateway/edit-text.ts'
 import { Session } from './session.ts'
+import { isRealtimeHub } from './realtime-hub.ts'
 import { serveThreeSnapshot } from '../gateway/three-snapshot.ts'
 import { createHtmlPreview } from '../gateway/html-preview.ts'
 import { sessionTopic } from './session-metadata.ts'
@@ -212,6 +213,7 @@ export function createSessionInventoryReader(sessions: SessionManager, options: 
       catch { /* An unavailable catalog is not evidence of deletion. */ }
     }
     const includeSidebarSession = (sessionId: string) => {
+      if (isRealtimeHub(sessionId)) return false
       if (!sidebar || !sidebarConnections) return true
       const address = channelAddressFromSessionId(sessionId)
       return !address || address.projectId !== sessions.projectId || sidebarConnections.some(bot =>
@@ -280,7 +282,7 @@ export function createSessionInventoryReader(sessions: SessionManager, options: 
     // Pruning keeps the original state index, even on masked ancestors. Summary
     // needs neither a second history DTO nor an ID-to-state index per pull.
     const history = summary ? undefined
-      : (await sessions.listHistorySessions()).filter(state => state.agentType !== 'work-observer' && (!selected || selected.has(state.sessionId)))
+      : (await sessions.listHistorySessions()).filter(state => !isRealtimeHub(state.sessionId) && state.agentType !== 'work-observer' && (!selected || selected.has(state.sessionId)))
     // Never retain assignment snapshots across pulls, even if no event fired.
     const inventoryInference = sessions.createInventoryInferenceReader?.()
     const count = history?.length ?? visible.length
@@ -566,7 +568,7 @@ export function sessionsApiPlugin(
       if (!sessions) {
         return c.json({ error: 'sessions_unavailable' }, 501)
       }
-      const list = (await sessions.listHistorySessions()).filter(session => session.agentType !== 'work-observer')
+      const list = (await sessions.listHistorySessions()).filter(session => !isRealtimeHub(session.sessionId) && session.agentType !== 'work-observer')
       return c.json({ sessions: list })
     })
 

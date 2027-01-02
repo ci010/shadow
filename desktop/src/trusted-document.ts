@@ -46,7 +46,7 @@ export function trackTrustedDocument(window: BrowserWindow, target: RendererTarg
   contents.on('did-navigate-in-page', onInPage)
   contents.on('render-process-gone', invalidate)
   contents.on('destroyed', invalidate)
-  const trusted = (event: Electron.IpcMainInvokeEvent) => !disposed && !window.isDestroyed()
+  const trusted = (event: Pick<Electron.IpcMainInvokeEvent, 'sender' | 'senderFrame'>) => !disposed && !window.isDestroyed()
     && !contents.isDestroyed() && event.sender === contents
     && event.senderFrame === contents.mainFrame && trustedFrame === contents.mainFrame
     && trustedUrl !== undefined && sameUrl(contents.mainFrame.url, trustedUrl)

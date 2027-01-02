@@ -30,6 +30,10 @@
           <button v-if="!sidebarPinned && !mobileIntegrated" ref="closeButton" class="project-add" :aria-label="t('Close projects')" @click="closeSidebar()"><span class="i-lucide-x w-4 h-4" aria-hidden="true" /></button>
         </div>
         <NewConversationRow global shortcut @select="openCompose" />
+        <button type="button" class="realtime-entry" :aria-current="appTab === 'realtime' ? 'page' : undefined" @click="openRealtime">
+          <span class="i-lucide-audio-lines w-4 h-4" aria-hidden="true" />{{ t('Realtime assistant') }}
+          <span v-if="realtimeStatus" class="realtime-indicator">{{ realtimeStatus }}</span>
+        </button>
         <button type="button" class="attention-entry" :aria-current="appTab === 'attention' ? 'page' : undefined" @click="openAttention">
           <span class="i-lucide-scan-eye w-4 h-4" aria-hidden="true" />{{ t('Attention') }}
         </button>
@@ -132,6 +136,9 @@
         :api-base="apiBase" :projects="projects"
         :current-project-id="selectedProjectId" @imported="refreshImports" @open-chat="selectSession"
         :busy="composingSend" :error="composeError" @submit="routeFirstMessage" />
+      <RealtimePage v-else-if="document.id === appEditorId('realtime')" :key="apiBase" :api-base="apiBase" :projects="projects"
+        :current-project-id="selectedProjectId" :active="appEditorActive && editorGroups.visible(document.id)" :host-visible="visible"
+        @open="selectSession" @show="openRealtime" @status="realtimeStatus = $event" />
       <InboxChat v-else-if="document.id === appEditorId('inbox')" :api-base="apiBase" :detail="detail" :error="detailError" @retry="retryInbox" />
       <AttentionPage v-else-if="document.id === appEditorId('attention')" :key="apiBase" :api-base="apiBase" :projects="projects"
         :active="appEditorActive && editorGroups.visible(document.id)" :catalog-error="!!catalog?.state.error" :follow-up="followUp" :start-draft="startAttentionDraft" @open="openAttentionItem" @retry="refresh" />
@@ -171,6 +178,7 @@ import { APP_EDITOR_SCOPE, createEditorGroups, EditorGroupsKey, type EditorDescr
 import { automationChatLocation } from '../automations.ts'
 import AttentionSidebar from './AttentionSidebar.vue'
 import AttentionPage from './AttentionPage.vue'
+import RealtimePage from './RealtimePage.vue'
 import { ChatPinsKey } from '../sidebar-attention.ts'
 import ProjectEditorTabs from './ProjectEditorTabs.vue'
 import { projectTopTabGroups } from '../project-top-tabs.ts'
@@ -288,7 +296,13 @@ const route = useRoute()
 const router = useRouter()
 const installation = useInstallationContext()
 // Host documents share the editor stack but are not attached to any Project.
-const appTabs = ['attention', 'usage', 'settings', 'compose', 'inbox'] as const
+const appTabs = ['realtime', 'attention', 'usage', 'settings', 'compose', 'inbox'] as const
+const realtimeStatus = ref('')
+function openRealtime() {
+  closeSidebar(false)
+  if (appTab.value === 'realtime') editorGroups.activate(appEditorId('realtime'))
+  else openAppRoute('realtime')
+}
 const inboxExpanded = ref(true)
 const inboxId = computed(() => route.name === 'projects' && typeof route.query.inbox === 'string' ? route.query.inbox : '')
 const { threads, unread, detail, listError, detailError, retry: retryInbox } = useInbox(
@@ -304,7 +318,7 @@ const composeLocation = { name: 'projects', query: { compose: '1' } }
 const appTab = computed<AppTab | undefined>(() => {
   if (inboxId.value) return 'inbox'
   if (route.name === 'projects' && route.query.compose === '1') return 'compose'
-  return route.name === 'attention' || route.name === 'usage' || route.name === 'settings' ? route.name : undefined
+  return route.name === 'realtime' || route.name === 'attention' || route.name === 'usage' || route.name === 'settings' ? route.name : undefined
 })
 const appEditorActive = computed(() => props.visible && !!appTab.value)
 const appDocuments = shallowRef<EditorDescriptor[]>([])
@@ -331,8 +345,8 @@ function syncAppDocument() {
   const id = appEditorId(tab)
   const descriptor = appDocuments.value.find(item => item.id === id) ?? {
     id, projectId: APP_EDITOR_SCOPE, owner: APP_EDITOR_SCOPE, closable: true,
-    get label() { return tab === 'attention' ? t('Attention') : tab === 'inbox' ? t('Inbox') : tab === 'compose' ? t('New conversation') : t(tab === 'usage' ? 'Usage' : 'Settings') },
-    icon: tab === 'attention' ? 'i-lucide-scan-eye' : tab === 'inbox' ? 'i-lucide-inbox' : tab === 'compose' ? 'i-lucide-messages-square' : tab === 'usage' ? 'i-lucide-chart-no-axes-column' : 'i-lucide-settings',
+    get label() { return tab === 'realtime' ? t('Realtime assistant') : tab === 'attention' ? t('Attention') : tab === 'inbox' ? t('Inbox') : tab === 'compose' ? t('New conversation') : t(tab === 'usage' ? 'Usage' : 'Settings') },
+    icon: tab === 'realtime' ? 'i-lucide-audio-lines' : tab === 'attention' ? 'i-lucide-scan-eye' : tab === 'inbox' ? 'i-lucide-inbox' : tab === 'compose' ? 'i-lucide-messages-square' : tab === 'usage' ? 'i-lucide-chart-no-axes-column' : 'i-lucide-settings',
     select: () => { if (!appTab.value) openAppRoute(tab) },
     close: () => {
       appDocuments.value = appDocuments.value.filter(item => item.id !== id)
@@ -1362,10 +1376,11 @@ onUnmounted(() => {
 .projects-heading { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; flex-shrink: 0; row-gap: var(--sidebar-heading-gap); padding: var(--sidebar-gutter) var(--sidebar-gutter) var(--sidebar-section-gap); }
 .projects-heading-actions:not(:empty) { margin-left: var(--sidebar-gutter); }
 .projects-heading .global-new-row { grid-column: 1 / -1; }
-.attention-entry { grid-column: 1 / -1; display: flex; min-height: 38px; align-items: center; gap: var(--sidebar-icon-gap); padding: 0 var(--sidebar-gutter); color: var(--c-text); background: transparent; text-align: left; border-radius: var(--radius-control); font-size: 14px; font-weight: 500; }
-.attention-entry:hover { background: var(--c-bg-muted); }
-.attention-entry[aria-current] { color: var(--c-primary); background: var(--c-selection-bg); }
-@media (pointer: coarse) { .attention-entry { min-height: 44px; } }
+.realtime-indicator { margin-left: auto; font-size: 12px; color: var(--c-primary); }
+.attention-entry, .realtime-entry { grid-column: 1 / -1; display: flex; min-height: 38px; align-items: center; gap: var(--sidebar-icon-gap); padding: 0 var(--sidebar-gutter); color: var(--c-text); background: transparent; text-align: left; border-radius: var(--radius-control); font-size: 14px; font-weight: 500; }
+.attention-entry:hover, .realtime-entry:hover { background: var(--c-bg-muted); }
+.attention-entry[aria-current], .realtime-entry[aria-current] { color: var(--c-primary); background: var(--c-selection-bg); }
+@media (pointer: coarse) { .attention-entry, .realtime-entry { min-height: 44px; } }
 @container session-search (max-width: 190px) { .session-search-trigger kbd { display: none; } }
 .project-section-heading { display: flex; flex: none; align-items: center; justify-content: space-between; padding-inline: calc(2 * var(--sidebar-gutter)) calc(var(--sidebar-gutter) + var(--sidebar-row-inset)); margin-bottom: calc(-1 * var(--sidebar-heading-gap)); }
 .project-section-heading h1 { display: flex; align-items: center; gap: var(--sidebar-icon-gap); margin: 0; font-size: 12px; line-height: 24px; font-weight: 500; color: var(--c-text-secondary); }

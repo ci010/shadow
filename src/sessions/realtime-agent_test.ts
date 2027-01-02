@@ -11,6 +11,7 @@ import { BaseSession } from './base-session.ts'
 import { historyMessage } from './history-record.ts'
 import type { SessionInput } from './input.ts'
 import { isRealtimeReplay, realtimeAnswer, realtimeRequest } from './realtime-agent.ts'
+import { hubAnswer, hubTranscript } from './realtime-hub.ts'
 import { recoverStartupSessions } from './startup-recovery.ts'
 import { JsonlSessionStore } from './session-store-jsonl.ts'
 import { SqliteSessionStore } from './session-store-sqlite.ts'
@@ -39,6 +40,27 @@ test('voice working set stops at ordinary turns and bounds complete pairs withou
   for (const content of ['MEDIA:private.txt', '[file: private.txt]', 'Ok\nOPTION: do it']) {
     assert.throws(() => realtimeAnswer({ content, toolCalls: [] }), /without tools/)
   }
+})
+
+test('hub decisions can only choose eligible routes, not compose instructions or surface internal framing', () => {
+  const rows = [{ sessionId: 'web:chat-example', title: 'Example', busy: false, status: 'completed' }]
+  const text = '  原文！\r\n  不要改写  '
+  const decide = (proposal?: object) => hubAnswer({ content: JSON.stringify({ answer: 'OK?', proposal }), toolCalls: [] }, rows, text)
+  assert.deepEqual(decide(), { content: 'OK?' })
+  for (const kind of ['delegate', 'desktop']) assert.deepEqual(decide({ kind }).proposal, { kind, text })
+  for (const kind of ['instruct', 'open']) {
+    const sessionId = rows[0]!.sessionId
+    assert.deepEqual(decide({ kind, sessionId, text: 'Never send this' }).proposal, { kind, sessionId, text })
+    assert.equal(decide({ kind, sessionId: 'web:chat-other' }).proposal, undefined)
+  }
+  assert.throws(() => hubAnswer({ content: '{"proposal":', toolCalls: [] }, rows, text), /Invalid realtime/)
+  const desktop = { realtime: true, realtimeDesktop: true } as const
+  assert.deepEqual(hubTranscript([
+    { ...user('goal'), ...desktop },
+    { ...answer('internal'), ...desktop, tool_calls: [{ id: '1', type: 'function', function: { name: 'audit', arguments: '{}' } }] },
+    { role: 'tool', tool_call_id: '1', content: 'internal', ...desktop },
+    { ...user('correction'), ...desktop }, { ...answer('done'), ...desktop },
+  ]), [{ role: 'user', text: 'goal' }, { role: 'user', text: 'correction' }, { role: 'assistant', text: 'done' }])
 })
 
 class VoiceSession extends BaseSession {

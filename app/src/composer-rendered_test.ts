@@ -19,11 +19,10 @@ const root = fileURLToPath(new URL('../..', import.meta.url))
 const desktopRequire = createRequire(new URL('../../desktop/package.json', import.meta.url))
 const { build } = desktopRequire('esbuild') as typeof import('esbuild')
 
-for (const mode of ['member', 'voice', 'realtime', 'desktop', 'photos', 'composer', 'follow-up']) test(mode === 'member' ? 'team member is read-only except for Stop and a pending user answer'
+for (const mode of ['member', 'voice', 'history', 'photos', 'composer', 'follow-up']) test(mode === 'member' ? 'team member is read-only except for Stop and a pending user answer'
   : mode === 'follow-up' ? 'selected project follow-up appends safely without sending'
   : mode === 'photos' ? 'rendered photo uploads: standard, original, cancel and safe retry'
-  : mode === 'desktop' ? 'Desktop realtime binds target, voice consent, correction and stop to the active chat'
-  : mode === 'realtime' ? 'Realtime Agent sends only text and stops only its own request'
+  : mode === 'history' ? 'ordinary composer ignores legacy realtime preferences and cannot retry realtime history'
   : mode === 'voice' ? 'final voice transcript sends plain text only to the active session'
   : 'rendered composer distinguishes queue actions and routes custom question answers with attachments', {
   timeout: 90_000,
@@ -50,7 +49,7 @@ for (const mode of ['member', 'voice', 'realtime', 'desktop', 'photos', 'compose
     optimizeDeps: { noDiscovery: true, include: [] },
     plugins: [{
       name: 'synthetic-composer', enforce: 'pre',
-      resolveId: id => (voice || mode === 'realtime' || mode === 'desktop') && id === '../audio-input' ? '\0fixture-mic' : id === '/composer-fixture.ts' ? '\0composer-fixture' : undefined,
+      resolveId: id => voice && id === '../audio-input' ? '\0fixture-mic' : id === '/composer-fixture.ts' ? '\0composer-fixture' : undefined,
       load(id) {
         if (id === '\0fixture-mic') return `export * from '/src/audio-input.ts';
           import {pcmWav} from '/src/audio-input.ts';
@@ -102,7 +101,7 @@ for (const mode of ['member', 'voice', 'realtime', 'desktop', 'photos', 'compose
             showWeb:() => {selectedSession.value=sessionId;},
             reset() {const state=this.state(); state.requestControls.clear(); state.streaming=false; state.sessionStages={[sessionId]:'idle'}; state.currentWorkdir={kind:'local',displayPath:'C:\\\\fixture',available:true};},
             ask(kind='decision') {
-              if (!this.desktopActivity) this.reset();
+              this.reset();
               this.question={id:'question-' + (++this.sequence),sessionId,question:'Which approach should I use?',
                 recipient:{kind:'user',sessionId},createdAt:new Date().toISOString(),deadline:null,
                 ...(kind === 'input' ? {kind,origin:{physicalId:'fixture-0',toolCallId:'ask'}}
@@ -117,12 +116,6 @@ for (const mode of ['member', 'voice', 'realtime', 'desktop', 'photos', 'compose
             if (${voice} && url.pathname.includes('/api/audio/')) {
               if (url.pathname.endsWith('/status')) await new Promise(resolve => setTimeout(resolve, 120));
               return nativeFetch(input,init);
-            }
-            if (url.pathname.endsWith('/audio/transcribe')) {
-              fixture.routeToken=init.headers['X-Shadow-ASR-Route'];
-              const text=fixture.transcript;
-              if (fixture.delayAsr) await new Promise(resolve=>{fixture.releaseAsr=resolve});
-              return json({text});
             }
             if (url.pathname.endsWith('/audio/status')) return json({asr:{ready:true,route:'local'},tts:{ready:false,route:'local'}})
             if (url.pathname.endsWith('/folders')) return json({folders:Array.from({length:12},(_,i)=>({
@@ -149,7 +142,7 @@ for (const mode of ['member', 'voice', 'realtime', 'desktop', 'photos', 'compose
               return json({key,config});
             }
             if (url.pathname.includes('/bot-package/reviews/')) return json({projectId:'fixture',reviews:[]});
-            if (url.pathname.endsWith('/stages')) return json({activity:{[sessionId]:fixture.desktopActivity ?? (fixture.running ? {stage:'llm',activeRequestId:'running'} : {stage:fixture.question?'waiting':'idle'})}});
+            if (url.pathname.endsWith('/stages')) return json({activity:{[sessionId]:fixture.running ? {stage:'llm',activeRequestId:'running'} : {stage:fixture.question?'waiting':'idle'}}});
             if (url.pathname.endsWith('/ask')) {
               if (init.method === 'POST') {
                 const body=JSON.parse(init.body); fixture.answers.push(body);
@@ -168,9 +161,7 @@ for (const mode of ['member', 'voice', 'realtime', 'desktop', 'photos', 'compose
             }
             if (url.pathname.endsWith('/send')) {
               const body=JSON.parse(init.body); fixture.sent.push(body);
-              if (fixture.reject) return json({error:'rejected'},409);
-              if (fixture.delaySend) await new Promise(resolve=>{fixture.releaseSend=resolve});
-              return json({chatId:body.chatId,requestId:body.realtimeGuide || 'turn-' + fixture.sent.length});
+              return json({chatId:body.chatId,requestId:'turn-' + fixture.sent.length});
             }
             if (url.pathname.endsWith('/chat/session')) {
               const history={history:[],decisionRecords:[],commandResults:[],systemPrompt:'',tools:[]};
@@ -223,7 +214,7 @@ for (const mode of ['member', 'voice', 'realtime', 'desktop', 'photos', 'compose
   t.after(() => server.close())
   if (voice) await audio.configureRemote('asr', { model: 'test-asr', baseUrl: new URL('/v1', server.resolvedUrls!.local[0]).href })
   await build({
-    ...(mode === 'member' || mode === 'realtime' || mode === 'desktop' ? { stdin: { contents: memberSmoke.replace('/* realtime */', mode === 'desktop' ? desktopExercise : mode === 'realtime' ? realtimeExercise : '') } } : {
+    ...(mode === 'member' || mode === 'history' ? { stdin: { contents: memberSmoke.replace('/* history */', mode === 'history' ? historyExercise : '') } } : {
       entryPoints: [resolve(root, 'desktop', 'tests', 'fixtures', 'composer-smoke.ts')],
     }),
     outfile: resolve(directory, 'main.cjs'), bundle: true, platform: 'node', format: 'cjs',
@@ -246,171 +237,19 @@ for (const mode of ['member', 'voice', 'realtime', 'desktop', 'photos', 'compose
   if (voice) assert.equal(transcriptions, 6, 'four manual recordings plus two dictation segments')
 })
 
-const desktopExercise = `
-    {
-      await wait(()=>window.__composerFixture?.state()?.mounted && !window.__composerFixture.state().loadingHistory, 'mounted')
-      const f=window.__composerFixture, s=f.state(), id=s.activeSessionId
-      document.hasFocus=()=>true
-      Object.defineProperty(document,'hidden',{value:false})
-      f.reset()
-      s.currentWorkdir={kind:'local',nodeId:'12345678-1234-1234-1234-123456789abc',nodeName:'Studio Mac',displayPath:null,available:true}
-      const enable=async label=>{
-        await wait(()=>el('.desktop-toggle')?.textContent.includes(label),'workspace label '+label)
-        el('.desktop-toggle').click()
-        await wait(()=>el('.desktop-enable') && document.body.innerText.includes('deepseek-flash'),'disclosure')
-        el('.desktop-enable').click()
-        await wait(()=>el('.desktop-off'),'enabled')
-      }
-      check(!s.desktop && !el('.realtime-button'),'off by default')
-      await enable('Main · Studio Mac')
-      await wait(()=>el('.realtime-button:not(:disabled)'), 'local ASR without global preference')
-      s.inputText='/help'; await s.sendMessage()
-      s.inputText='open'; await s.sendMessage(undefined,{queue:true})
-      s.contextItems=[{kind:'file',path:'fixture'}]; await s.sendMessage(); s.contextItems=[]
-      check(!f.sent.length && s.inputText==='open','reject commands, queue and context')
-      await wait(()=>el('.composer-send:not(.composer-stop):not(:disabled)'), 'typed send enabled')
-      el('.composer-send:not(.composer-stop)').click()
-      await wait(()=>f.sent.length===1 && !s.submissionBusy,'typed admission')
-      const first=f.sent[0]
-      check(first?.content==='open' && first.realtime && first.delivery==='realtime' && first.realtimeDesktop && first.realtimeTarget==='local' && first.chatId==='chat-composer-fixture' && Object.keys(first).length===8 && !s.inputText,'typed desktop post')
-      window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))
-      await wait(()=>f.cancel?.requestId==='turn-1','Esc stops typed request')
-      el('.desktop-off').click(); f.reset(); f.cancel=null
-      s.currentWorkdir={kind:'remote',nodeId:'layerfs',displayPath:'layerfs:fixture'}
-      await wait(()=>!el('.desktop-toggle') && !el('.desktop-off'),'LayerFS blocked')
-      s.currentWorkdir={kind:'remote',nodeId:'child-1',nodeName:'Lab PC',displayPath:'fixture'}
-      await enable('Lab PC')
-      const audio=s.composer.$.setupState.audio.$.setupState
-      const click={button:0,isTrusted:true}
-      const remote={ready:true,route:'remote',target:'http://127.0.0.1:18764',model:'wetype-offline',routeToken:'bound'}
-      audio.status={asr:{...remote,target:'https://example.org'}}
-      await wait(()=>!el('.realtime-button'),'not arbitrary remote ASR')
-      audio.status={asr:remote}
-      await audio.toggleContinuous(click,true)
-      await wait(()=>el('.desktop-consent')?.innerText.includes(remote.target) && el('.desktop-consent').innerText.includes(remote.model),'consent')
-      check(!audio.realtime && !f.routeToken && el('.desktop-consent [data-composer-microphone]'),'no capture before approval')
-      await audio.toggleContinuous(click,true,'bound')
-      f.transcript='look'; f.speak()
-      await wait(()=>f.sent.length===2 && s.desktopTurn==='turn-2','voice admission')
-      check(f.routeToken==='bound' && f.sent[1].realtimeTarget==='child-1' && f.sent[1].content==='look','route token + child target')
-      f.desktopActivity={stage:'llm',activeRequestId:'turn-2'}
-      f.delaySend=true
-      f.transcript='left'; f.speak()
-      await wait(()=>f.sent.length===3 && f.releaseSend,'busy correction')
-      check(f.sent[2].realtimeGuide==='turn-2' && f.sent[2].realtimeDesktop && f.sent[2].realtimeTarget==='child-1','guide same desktop task')
-      const queuedSignal=new AbortController()
-      s.sendRealtimeText('further left',id,queuedSignal.signal,s.desktop.key,'turn-2')
-      await new Promise(resolve=>setTimeout(resolve,0))
-      check(f.sent.length===3,'second correction must wait for the first receipt')
-      f.reject=true; f.delaySend=false; f.releaseSend(); f.releaseSend=null
-      await wait(()=>f.sent.length===4 && s.composerError,'guide conflict reported')
-      f.reject=false
-      check(s.desktopTurn==='turn-2' && f.sent[3].realtimeGuide==='turn-2', '409 never retries as ordinary task')
-      s.sendRealtimeText('late',id,new AbortController().signal,s.desktop.key,'other-turn')
-      window.dispatchEvent(new Event('blur'))
-      check(!audio.realtime && !f.cancel,'blur stops microphone only')
-      await audio.toggleContinuous(click,true)
-      check(!audio.realtime && audio.consentRoute==='bound','approval not reused')
-      await audio.toggleContinuous(click,true,'bound')
-      audio.status={asr:{...remote,routeToken:'changed'}}
-      check(!audio.realtime && !f.cancel,'route invalidates capture only')
-      f.desktopActivity.stage='waiting'
-      f.ask('input')
-      await wait(()=>s.answeringQuestion && !el('.realtime-button'),'ask disables speech')
-      s.sendRealtimeText('yes',id,new AbortController().signal,s.desktop.key,'turn-2')
-      check(!f.answers.length && f.sent.length===4 && !f.cancel,'no voice confirmation or implicit stop')
-      f.desktopActivity.stage='llm'
-      s.inputText='manual answer'; await s.sendMessage()
-      await wait(()=>f.answers.length===1 && f.sent.length===4 && !f.cancel,'manual reply only via ask')
-      await wait(()=>el('.realtime-button:not(:disabled)'), 'resume manually')
-      await audio.toggleContinuous(click,true); await audio.toggleContinuous(click,true,'changed')
-      check(audio.realtime && s.desktopTurn==='turn-2','resume state '+JSON.stringify([audio.phase,s.desktopTurn,audio.status,s.desktopControl?.state]))
-      f.delayAsr=true; f.transcript='stop'; f.speak()
-      await wait(()=>f.releaseAsr,'pending voice stop')
-      f.delaySend=true
-      s.sendRealtimeText('one',id,queuedSignal.signal,s.desktop.key,'turn-2')
-      s.sendRealtimeText('two',id,queuedSignal.signal,s.desktop.key,'turn-2')
-      await wait(()=>f.releaseSend,'guide queue before turn change')
-      // Simulate a later desktop admission while the previous ASR and guide are pending.
-      s.desktopControl.state.requestId='replacement'; s.activeRequestIds={[id]:'replacement'}
-      f.desktopActivity.activeRequestId='replacement'
-      await wait(()=>s.desktopTurn==='replacement','later desktop task')
-      f.delaySend=false; f.releaseSend(); f.releaseSend=null; f.delayAsr=false; f.releaseAsr()
-      await wait(()=>!audio.realtime && !s.guideTails.size,'old speech and corrections settled')
-      check(!f.cancel && f.sent.length===5,'late stop and queued correction cannot affect replacement')
-      await audio.toggleContinuous(click,true); await audio.toggleContinuous(click,true,'changed')
-      f.transcript='stop'; f.speak()
-      await wait(()=>f.cancel?.requestId==='replacement','voice stop matching receipt')
-      f.desktopActivity=undefined; s.sessionStages={[id]:'idle'}; s.activeRequestIds={}; s.streaming=false
-      s.sendRealtimeText('stale correction',id,new AbortController().signal,s.desktop.key,'turn-2')
-      check(f.sent.length===5,'late correction cannot open another task')
-      s.currentWorkdir={kind:'remote',nodeId:'other',displayPath:'other'}
-      s.inputText='stale'; await s.sendMessage()
-      check(f.sent.length===5 && !s.desktopValid,'no retarget or fallback')
-      el('.desktop-off').click(); f.reset(); f.cancel=null
-      await enable('Main')
-      s.inputText='another'; f.delaySend=true
-      const pending=s.sendMessage()
-      await wait(()=>f.releaseSend && el('.composer-stop:not(:disabled)'), 'stop before desktop receipt')
-      el('.composer-stop').click()
-      check(!f.cancel,'no stop without identity')
-      f.releaseSend(); await pending
-      await wait(()=>f.cancel?.requestId==='turn-6','ordinary stop uses desktop receipt')
-      return 'done'
-    }
-`
-
-const realtimeExercise = `
+const historyExercise = `
     {
       await wait(()=>window.__composerFixture?.state()?.mounted && !window.__composerFixture.state().loadingHistory, 'chat mounted')
-      const f=window.__composerFixture, s=f.state(), id=s.activeSessionId
-      document.hasFocus=()=>true
-      Object.defineProperty(document,'hidden',{value:false})
+      const f=window.__composerFixture, s=f.state()
       f.reset()
-      const capture=new AbortController()
-      const say=text=>s.composer.$.setupState.audio.$emit('realtimeText',text,id,capture.signal)
-      s.inputText='/keep'
-      s.pendingDraftSettings={model:'other'}
-      s.sessionStages={[id]:'llm'}
-      let ordinaryStops=0
-      s.requestControls.set(id,{state:{phase:'active',requestId:'ordinary'},stop:()=>{ordinaryStops++}})
       const key='shadow.audio.realtime:'+location.origin+'/projects/fixture'
       localStorage.setItem(key,'true'); window.dispatchEvent(new StorageEvent('storage',{key}))
-      await wait(()=>el('.realtime-button:not(:disabled)'), 'voice opt-in')
-      await s.composer.$.setupState.audio.$.setupState.toggleContinuous({button:0,isTrusted:true},true)
-      await wait(()=>el('.realtime-button[aria-pressed=true] .i-lucide-mic-off'), 'distinct microphone stop')
-      say('busy'); check(s.composerError && !f.sent.length,'busy')
-      check(el('.composer-stop:not(:disabled)'), 'ordinary stop remains available while listening')
-      el('.realtime-button').click()
-      await wait(()=>el('.realtime-button[aria-pressed=false]'), 'microphone stopped')
-      check(!ordinaryStops && !f.cancel,'voice stop ignores ordinary request')
-      el('.composer-stop').click(); check(ordinaryStops===1,'ordinary stop targets ordinary request')
-      f.reset(); say('/help'); check(s.composerError && !f.sent.length,'slash')
-      s.sendRealtimeText('wrong','web:chat-other',capture.signal); check(!f.sent.length,'wrong chat')
-      f.reject=true; say('hello')
-      await wait(()=>f.sent.length===1 && !s.submissionBusy,'rejection')
-      const body=f.sent[0]
-      check(body.realtime===true && body.delivery==='realtime' && body.content==='hello' && body.chatId==='chat-composer-fixture' && Object.keys(body).length===6,'text-only payload')
-      check(s.composerError && s.inputText==='/keep' && s.pendingDraftSettings.model==='other','preserve draft')
-      check(!s.canResend && s.messages.at(-1)?.realtime,'optimistic marker')
+      await wait(()=>el('[data-composer-microphone]:not(:disabled)'), 'ordinary microphone')
+      check(!el('.desktop-toggle,.desktop-mode,.realtime-button,.desktop-consent'), 'no realtime controls')
+      s.messages=s.collapseHistory([{role:'user',content:'from history',realtime:true}])
+      check(s.messages.at(-1)?.realtime && !s.canResend,'history marker')
       s.retryLastRequest(); s.resendLastMessage(); await s.retryDelivery(s.messages.at(-1))
-      check(f.sent.length===1,'no ordinary retries')
-      s.messages=s.collapseHistory([{role:'user',content:'from history',realtime:true}]); check(!s.canResend,'history marker')
-      f.reject=false; f.delaySend=true; say('new')
-      await wait(()=>!!f.releaseSend,'admission pending')
-      say('busy again'); check(f.sent.length===2,'no guidance')
-      capture.abort(); check(!f.cancel,'wait for identity'); f.releaseSend()
-      await wait(()=>f.cancel?.requestId==='turn-2','stop matching request')
-      check(s.inputText==='/keep' && s.pendingDraftSettings.model==='other','draft after success')
-      f.reset(); f.cancel=null; f.releaseSend=null
-      const switching=new AbortController()
-      s.sendRealtimeText('old session',id,switching.signal)
-      await wait(()=>!!f.releaseSend,'pending on navigation')
-      let unrelated=0
-      s.requestControls.set(id,{state:{phase:'active',requestId:'unrelated'},stop:()=>{unrelated++}})
-      s.resetConversation(); switching.abort(); f.releaseSend()
-      await wait(()=>f.cancel?.requestId==='turn-3','navigation cancels original request by receipt')
-      check(unrelated===0 && s.messages.length===0,'late receipt does not touch next chat')
+      check(!f.sent.length,'no ordinary retries')
       return 'done'
     }
 `
@@ -433,7 +272,7 @@ async function exercise() {
     check(false,label)
   }
   try {
-    /* realtime */
+    /* history */
     await wait(()=>window.__composerFixture?.load, 'cold start')
     const f=window.__composerFixture, s=f.state(), id=s.activeSessionId
     await s.sendMessage('cold'); check(!el('.composer-input') && !f.sent.length, 'unresolved ID')

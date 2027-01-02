@@ -29,10 +29,11 @@ export interface UserInputSource {
   realtime?: true
   realtimeDesktop?: true
   realtimeTarget?: string
+  realtimeModel?: string
 }
 
-export function hasRealtimeFlags(value: Pick<UserInputSource, 'realtime' | 'realtimeDesktop' | 'realtimeTarget'>): boolean {
-  return value.realtime !== undefined || value.realtimeDesktop !== undefined || value.realtimeTarget !== undefined
+export function hasRealtimeFlags(value: Pick<UserInputSource, 'realtime' | 'realtimeDesktop' | 'realtimeTarget' | 'realtimeModel'>): boolean {
+  return value.realtime !== undefined || value.realtimeDesktop !== undefined || value.realtimeTarget !== undefined || value.realtimeModel !== undefined
 }
 
 export function validRealtimeId(value: unknown): value is string {
@@ -230,6 +231,7 @@ export function channelMessageInput(message: InboundMessage): SessionInput {
       kind: 'user', sender, ...(message.realtime === true ? { realtime: true } : {}),
       ...(message.realtimeDesktop !== undefined ? { realtimeDesktop: message.realtimeDesktop } : {}),
       ...(message.realtimeTarget !== undefined ? { realtimeTarget: message.realtimeTarget } : {}),
+      ...(message.realtimeModel !== undefined ? { realtimeModel: message.realtimeModel } : {}),
     },
     replyTo: {
       ...(message.channelAddress ? { channelAddress: message.channelAddress } : {}),

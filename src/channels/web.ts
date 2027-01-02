@@ -17,8 +17,10 @@ import type { Bus } from '../bus/bus.ts'
 import type { SessionManager } from '../sessions/session-manager.ts'
 import { channelMessageInput, RealtimeAdmissionError, realtimeDestination, validRealtimeId } from '../sessions/input.ts'
 import { TEAM_READ_ONLY } from '../sessions/team-message.ts'
+import { isRealtimeHub } from '../sessions/realtime-hub.ts'
 import { readConversationHistory } from '../sessions/conversation-history.ts'
-import type { Hono } from 'hono'
+import type { Context, Hono } from 'hono'
+import { z } from 'zod'
 import { compress } from 'hono/compress'
 import { nativeMediaKind } from '../video/native-media.ts'
 import { hasMediaHeader, MAX_PRIVATE_MEDIA_BYTES, MEDIA_HEADER_BYTES, resolvePrivateMediaUpload } from '../utils/private-media-upload.ts'
@@ -221,6 +223,44 @@ export class WebChannel extends AbstractChannel {
       if (!this.isAllowed('web-user')) return c.json({ error: 'Sender is not authorized' }, 403)
       return next()
     })
+    const hubChat = z.string().regex(/^chat-rt-hub-[0-9a-f]{64}$/)
+    const openHub = z.object({ folderId: z.string().max(256).refine(validRealtimeId).optional(),
+      model: z.string().trim().min(1).max(512).optional() }).strict()
+    const dispatch = z.object({ chatId: hubChat, sessionId: z.string().max(512).refine(validRealtimeId).optional(),
+      text: z.string().max(12_000).refine(s => !!s.trim() && !s.trimStart().startsWith('/') && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(s)) }).strict()
+    const hub = async (c: Context, operation: (manager: SessionManager, guard: () => void) => Promise<object>) => {
+      const manager = this.sessionManager
+      if (!manager) return c.json({ error: 'sessions_unavailable' }, 503)
+      const guard = this.connectionGuard()
+      try {
+        if (!await this.authorize(c.req.raw) || !this.isAllowed('web-user') || this.address('chat-rt-hub')) {
+          throw new RealtimeAdmissionError(403)
+        }
+        guard()
+        c.header('Cache-Control', 'no-store')
+        return c.json(await operation(manager, guard))
+      } catch (error) {
+        if (error instanceof RealtimeAdmissionError) return c.json({ error: error.message }, error.status)
+        if (error instanceof FolderError) return c.json({ error: error.code }, error.status)
+        throw error
+      }
+    }
+    app.post('/api/chat/realtime/open', async c => {
+      const input = openHub.safeParse(await c.req.json().catch(() => null))
+      if (!input.success) return c.json({ error: 'invalid_realtime' }, 400)
+      return hub(c, manager => manager.openRealtimeHub(input.data.folderId, input.data.model))
+    })
+    app.get('/api/chat/realtime/status', c => {
+      const input = z.object({ chatId: hubChat }).strict().safeParse(c.req.query())
+      if (!input.success) return c.json({ error: 'invalid_realtime' }, 400)
+      return hub(c, manager => manager.realtimeHubStatus(`web:${input.data.chatId}`))
+    })
+    app.post('/api/chat/realtime/dispatch', async c => {
+      const input = dispatch.safeParse(await c.req.json().catch(() => null))
+      if (!input.success) return c.json({ error: 'invalid_realtime' }, 400)
+      const { chatId, text, sessionId } = input.data
+      return hub(c, (manager, guard) => manager.dispatchRealtimeHub(`web:${chatId}`, text, sessionId, guard))
+    })
     // Same authentication and fixed principal as chat/send; never accept a body userId.
     app.post('/api/chat/presence', async c => {
       const report = presenceReportSchema.safeParse(await c.req.json().catch(() => null))
@@ -403,7 +443,7 @@ export class WebChannel extends AbstractChannel {
       }>()
 
       if (!isConfigObject(body) || 'realtime' in body || 'realtimeDesktop' in body || 'realtimeTarget' in body
-        || 'realtimeGuide' in body || ('delivery' in body && body.delivery === 'realtime') ||
+        || 'realtimeModel' in body || 'realtimeGuide' in body || ('delivery' in body && body.delivery === 'realtime') ||
         (body.chatId !== undefined && (typeof body.chatId !== 'string' || !body.chatId)) ||
         (body.content !== undefined && typeof body.content !== 'string') ||
         (body.media !== undefined && (!Array.isArray(body.media) || !body.media.every(item => typeof item === 'string'))) ||
@@ -418,6 +458,7 @@ export class WebChannel extends AbstractChannel {
       }
 
       const chatId = body.chatId ?? 'web-default'
+      if (isRealtimeHub(`web:${chatId}`)) return c.json({ error: 'realtime_only' }, 403)
       if (this.sessionManager?.getSessionState(`${this.name}:${chatId}`)?.teamParentSessionId) {
         return c.json({ error: TEAM_READ_ONLY }, 403)
       }
@@ -490,8 +531,11 @@ export class WebChannel extends AbstractChannel {
       // Older servers ignore unknown flags but reject unknown delivery values.
       // Require both so a mixed-version client never submits speech as General text.
       const desktop = 'realtimeDesktop' in rawBody || 'realtimeTarget' in rawBody || 'realtimeGuide' in rawBody
-      const { realtimeTarget, realtimeGuide } = rawBody
-      const realtime = desktop || 'realtime' in rawBody || rawBody.delivery === 'realtime'
+      const { realtimeTarget, realtimeGuide, realtimeModel } = rawBody
+      const realtime = desktop || 'realtime' in rawBody || 'realtimeModel' in rawBody || rawBody.delivery === 'realtime'
+      const hubTarget = typeof rawBody.chatId === 'string' && isRealtimeHub(`web:${rawBody.chatId}`)
+      if (realtime && (hubTarget ? typeof realtimeModel !== 'string' || !realtimeModel.trim() || realtimeModel.length > 512
+        : 'realtimeModel' in rawBody)) return c.json({ error: 'invalid_realtime' }, 400)
       if (desktop && (rawBody.realtimeDesktop !== true || !validRealtimeId(realtimeTarget)
         || ('realtimeGuide' in rawBody && !validRealtimeId(realtimeGuide)))) {
         return c.json({ error: 'invalid_realtime' }, 400)
@@ -502,7 +546,7 @@ export class WebChannel extends AbstractChannel {
         || (rawBody.stream !== undefined && rawBody.stream !== false)
         || (rawBody.senderId !== undefined && rawBody.senderId !== 'admin')
         || Object.keys(rawBody).some(key => !['chatId', 'content', 'senderId', 'stream', 'realtime', 'delivery',
-          'realtimeDesktop', 'realtimeTarget', 'realtimeGuide'].includes(key)))) {
+          'realtimeDesktop', 'realtimeTarget', 'realtimeGuide', 'realtimeModel'].includes(key)))) {
         return c.json({ error: 'invalid_realtime' }, 400)
       }
       let configPatch: SessionConfigPatch | undefined
@@ -536,6 +580,8 @@ export class WebChannel extends AbstractChannel {
           (media !== undefined && (!Array.isArray(media) || !media.every(item => typeof item === 'string')))) {
         return c.json({ error: 'invalid_request' }, 400)
       }
+      if ((!realtime && isRealtimeHub(`web:${chatId}`)) || parentChatId && isRealtimeHub(`web:${parentChatId}`)
+        || parentSessionId && isRealtimeHub(parentSessionId)) return c.json({ error: 'realtime_only' }, 403)
       let referenceContext: string
       try { referenceContext = this.referenceContext(rawBody.references, retry === true) }
       catch (error) { return c.json({ error: error instanceof Error ? error.message : 'invalid_references' }, 400) }
@@ -608,6 +654,7 @@ export class WebChannel extends AbstractChannel {
               channel: this.name, chatId, senderId: 'web-user', admin: true, messageId: realtimeGuide,
               content: content ?? '', timestamp: new Date().toISOString(), realtime: true, realtimeDesktop: true,
               realtimeTarget: typeof realtimeTarget === 'string' ? realtimeTarget : undefined,
+              realtimeModel: typeof realtimeModel === 'string' ? realtimeModel : undefined,
             }))
             return c.json({ requestId: realtimeGuide, chatId })
           }
@@ -625,6 +672,7 @@ export class WebChannel extends AbstractChannel {
             ...(retry ? { retry: true } : { clientDeviceName: this.clientDeviceName?.(c.req.raw) }),
             ...(delivery === 'queue' ? { delivery } : {}),
             ...(realtime ? { realtime: true } : {}),
+            ...(typeof realtimeModel === 'string' ? { realtimeModel } : {}),
             ...(typeof realtimeTarget === 'string' ? { realtimeDesktop: true, realtimeTarget } : {}),
             ...(copilotBackground ? { copilotBackground } : {}),
           },

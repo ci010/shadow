@@ -14,9 +14,6 @@ const props = defineProps<{
   audioBase: string | undefined
   audioDisabled?: boolean
   draftOnly?: boolean
-  desktopKey?: symbol
-  desktopTurn?: string | null
-  realtimeAllowed?: boolean
   visible: boolean
   keyboardActive: boolean
   draftKey: string
@@ -25,13 +22,12 @@ const props = defineProps<{
   navigation?: string
 }>()
 const text = defineModel<string>({ required: true })
-const emit = defineEmits<{ autoSend: [text: string]; realtimeText: [text: string, sessionId: string, signal: AbortSignal, desktopKey?: symbol, turn?: string | null]; desktopStop: [key: symbol, turn?: string | null] }>()
-const audio = ref<InstanceType<typeof AudioSetupButton>>()
+const emit = defineEmits<{ autoSend: [text: string] }>()
 const editor = ref<ComposerInput>()
-defineExpose({ editor, cancelAudio: () => audio.value?.cancel() })
+defineExpose({ editor })
 
 function acceptTranscript(transcript: string, autoSend: boolean) {
-  if (props.desktopKey || !props.visible || props.audioDisabled || !transcript.trim()) return
+  if (!props.visible || props.audioDisabled || !transcript.trim()) return
   const previous = text.value
   text.value = previous ? `${previous}\n${transcript}` : transcript
   // Continuous dictation is always draft-only. Neither staged text nor slash
@@ -53,10 +49,8 @@ function acceptTranscript(transcript: string, autoSend: boolean) {
     <div class="composer-submit">
       <span class="composer-hint" role="status">{{ hint }}</span>
       <slot name="stop" />
-      <AudioSetupButton v-if="audioBase" ref="audio" :feedback-target="feedbackTarget" :navigation="navigation" :session-id="sessionId"
+      <AudioSetupButton v-if="audioBase" :feedback-target="feedbackTarget" :navigation="navigation" :session-id="sessionId"
         :visible="visible" :keyboard-active="keyboardActive" :api-base="audioBase" :draft-key="draftKey"
-        :realtime-allowed="realtimeAllowed" :desktop-key="desktopKey" :desktop-turn="desktopTurn"
-        @desktop-stop="(key, turn) => emit('desktopStop', key, turn)" @realtime-text="(value, id, signal, key, turn) => emit('realtimeText', value, id, signal, key, turn)"
         :draft-only="draftOnly" :draft-revision="draftRevision" :disabled="!!audioDisabled" @transcript="acceptTranscript" />
       <slot name="send" />
     </div>

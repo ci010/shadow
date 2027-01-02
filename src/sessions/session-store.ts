@@ -143,6 +143,8 @@ export function parseSessionFollowUpState(value: unknown): SessionFollowUpState 
 export interface FreshAutomationPolicy { version: 1; kind: 'fresh-automation'; jobId: string }
 
 export interface SessionState {
+  /** Host-only, private realtime mailbox. Never inferred from ordinary history. */
+  realtimeHub?: true
   /** Assembly pin, independent of definition ID and draft revision. */
   promptVersion?: PromptVersion
   promptDraft?: AgentPromptDraft

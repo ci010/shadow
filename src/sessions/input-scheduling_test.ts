@@ -3,6 +3,7 @@ import { isRuntimeContextEvent } from './runtime-context-contract.ts'
 import { isChatInputDelivery, webInputRequestId } from '../shared/chat-input-delivery.ts'
 import { withProviderRetry, type RateLimitWait } from '../providers/retry.ts'
 import { ProviderHttpError } from '../providers/provider.ts'
+import { ToolOutcomeUnknownError } from '../tools/tool.ts'
 import assert from 'node:assert/strict'
 import { getEventListeners } from 'node:events'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -2532,6 +2533,174 @@ async function realtimeWeb(t: import('node:test').TestContext, authorize = () =>
   })
   return { f, send, sessionId }
 }
+
+test('realtime hub binds a registered Child workdir, never falls back to Main or admits other project chats', async t => {
+  let online = true
+  const f = await fixture({ manager: true, projectId: 'one',
+    workdirLookup: () => online ? { node: 'online', workdir: { online: true } } : { node: 'offline' },
+    state: { sessionId: 'web:chat-existing', projectId: 'one' } })
+  t.after(() => f.close())
+  const deps = (f.manager as any).deps as SessionManagerDeps
+  deps.ownsFolder = key => key === 'repo'
+  deps.ownsWorkdir = ref => ref.nodeId === 'child' && ref.workdirId === 'opaque'
+  deps.realtimeFolder = key => key === 'repo' ? { version: 2, nodeId: 'child', workdirId: 'opaque' } : undefined
+  const main = await f.manager.openRealtimeHub()
+  const child = await f.manager.openRealtimeHub('repo')
+  assert.notEqual(main.chatId, child.chatId)
+  assert.equal(child.target, 'child')
+  assert.equal(f.manager.getSessionState(child.sessionId)?.folderId, 'repo')
+  assert.throws(() => f.manager.assertRealtimeDesktopTarget(child.sessionId, 'local'))
+  const existing = f.manager.getSessionState(f.state.sessionId)!
+  for (const patch of [{ projectId: 'other' }, { mode: 'task' }, { exposureId: 'public' }, { agentType: 'sub' }]) {
+    const old = { ...existing }
+    Object.assign(existing, patch)
+    assert.deepEqual((await f.manager.realtimeHubStatus(child.sessionId)).sessions, [])
+    await assert.rejects(f.manager.dispatchRealtimeHub(child.sessionId, 'hello', existing.sessionId, () => {}), /realtime/)
+    for (const key of Object.keys(patch)) Reflect.deleteProperty(existing, key)
+    Object.assign(existing, old)
+  }
+  existing.folderId = 'repo'
+  existing.workdir = deps.realtimeFolder('repo')
+  assert.equal((await f.manager.realtimeHubStatus(main.sessionId)).sessions.length, 1)
+  online = false
+  assert.deepEqual((await f.manager.realtimeHubStatus(main.sessionId)).sessions, [])
+  await assert.rejects(f.manager.dispatchRealtimeHub(main.sessionId, 'hello', existing.sessionId, () => {}), /realtime/)
+  assert.equal(f.calls.length, 0)
+  await assert.rejects(f.manager.openRealtimeHub('repo'), /realtime/)
+  assert.deepEqual(await f.manager.openRealtimeHub(), main)
+})
+
+test('realtime hub pins the actual admission model and reports sanitized request-scoped failures', async t => {
+  const f = await fixture({ manager: true, projectId: 'one' })
+  t.after(() => f.close())
+  const { sessionId, chatId, model } = await f.manager.openRealtimeHub()
+  const send = (messageId: string) => channelMessageInput({ channel: 'web', senderId: 'web-user', admin: true,
+    chatId, content: 'Hello', timestamp: new Date().toISOString(), messageId, platformMessageId: messageId,
+    realtime: true, realtimeModel: model })
+  await assert.rejects(f.manager.deliver(sessionId, send('stale'), { ...llm, model: 'different-snapshot' }), /realtime_busy/)
+  assert.equal(f.calls.length, 0)
+  for (const [index, error] of [new Error('sensitive payload'), new ToolOutcomeUnknownError('sensitive payload')].entries()) {
+    const requestId = crypto.randomUUID()
+    await f.manager.deliver(sessionId, send(requestId))
+    await waitFor(() => f.calls.length === index + 1)
+    assert.equal((await f.manager.realtimeHubStatus(sessionId)).failure, undefined)
+    f.calls[index]!.reject(error)
+    await waitFor(() => !f.manager.isSessionBusy(sessionId))
+    const status = await f.manager.realtimeHubStatus(sessionId)
+    assert.equal(status.failure?.requestId, requestId)
+    assert.match(status.failure!.message, index === 0 ? /失败/ : /结果不明/)
+    assert.doesNotMatch(JSON.stringify([status, f.outbound, f.facts]), /sensitive payload/)
+  }
+})
+
+for (const storage of ['jsonl', 'sqlite'] as const) test(`realtime hub: private durable mailbox and explicit dispatch (${storage})`, async t => {
+  const f = await fixture({ manager: true, projectId: 'one', storage,
+    state: { sessionId: 'web:chat-existing', projectId: 'one', name: 'Existing' } })
+  const app = new Hono()
+  let authorized = true
+  const channel = new WebChannel(f.bus, { authorize: () => authorized, sessionManager: f.manager })
+  channel.setReceiver(m => f.manager.deliver(`web:${m.chatId}`, channelMessageInput(m)))
+  await channel.start(app)
+  t.after(async () => { await channel.stop(); await f.close() })
+  const post = (path: string, body: object) => app.request(`/api/chat/${path}`, { method: 'POST',
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+  sessionsApiPlugin(f.manager)(app)
+  f.provider.listModels = () => ['fixture', 'voice-model']
+  const open = (body = {}) => post('realtime/open', body)
+  assert.equal((await open({ folderId: 'other' })).status, 403)
+  assert.equal((await open({ model: 'unknown' })).status, 400)
+  assert.equal((await open({ senderId: 'other' })).status, 400)
+  const [first, second] = await Promise.all([open({ model: 'fixture' }), open()])
+  assert.equal(first.status, 200)
+  const opened = await first.json() as { chatId: string; sessionId: string }
+  const { chatId, sessionId } = opened
+  assert.match(chatId, /^chat-rt-hub-/)
+  assert.deepEqual(opened, { chatId, sessionId: `web:${chatId}`, target: 'local', model: 'fixture' })
+  assert.deepEqual(await second.json(), opened)
+  assert.equal(f.manager.getSessionState(f.state.sessionId)?.config?.model, undefined)
+  assert.equal(f.manager.followUpDiagnosis(sessionId)?.eligible, false)
+  assert.deepEqual(f.manager.listSessions().map(s => s.sessionId), [f.state.sessionId])
+  for (const route of ['', '/summary?scope=navigation', '/graph']) {
+    const result = await app.request(`/api/sessions${route}`)
+    assert.equal(result.status, 200)
+    const inventory = await result.text()
+    assert(!inventory.includes(sessionId))
+    assert(inventory.includes(f.state.sessionId))
+  }
+  assert.deepEqual(await (await open({ model: 'voice-model' })).json(), { ...opened, model: 'voice-model' })
+  await assert.rejects(f.manager.deliver(sessionId, input('wake')), /realtime/)
+  for (const path of ['send', 'message']) assert.equal((await post(path, { chatId, content: '/clear' })).status, 403)
+  const status = async () => await (await app.request(`/api/chat/realtime/status?chatId=${chatId}`)).json() as any
+  const original = '  \t请告诉 Existing：你好！\r\n  保留  标点… 🐾  \n'
+  const send = (extra = {}) => post('send', { chatId, content: original, realtime: true,
+    delivery: 'realtime', realtimeModel: 'voice-model', ...extra })
+  assert.equal((await status()).model, 'voice-model')
+  for (const extra of [{}, { realtimeDesktop: true, realtimeTarget: 'local' },
+    { realtimeDesktop: true, realtimeTarget: 'local', realtimeGuide: 'old' }]) {
+    assert.equal((await send({ ...extra, realtimeModel: undefined })).status, 400)
+    assert.equal((await send({ ...extra, realtimeModel: 'fixture' })).status, 409)
+  }
+  assert.equal(f.calls.length, 0)
+  const { requestId } = await (await send()).json() as { requestId: string }
+  await waitFor(() => f.calls.length === 1)
+  assert.doesNotMatch(String(f.calls[0]!.messages[0]!.content), /Existing/)
+  assert.equal(f.calls[0]!.messages.at(-2)?.role, 'user')
+  assert.match(String(f.calls[0]!.messages.at(-2)?.content), /Existing/)
+  assert.equal(f.calls[0]!.model, 'voice-model')
+  assert.equal((await open({ model: 'fixture' })).status, 409)
+  assert.equal((await status()).requestId, requestId)
+  const proposal = { kind: 'instruct', text: original, sessionId: f.state.sessionId }
+  f.calls[0]!.resolve(done(JSON.stringify({ proposal: { ...proposal, text: 'MEDIA:rewritten' } })))
+  await waitFor(() => !f.manager.isSessionBusy(sessionId))
+  const snapshot = await status()
+  assert.deepEqual(snapshot.proposal, { ...proposal, id: requestId })
+  assert.deepEqual((await status()).proposal, snapshot.proposal)
+  assert.deepEqual(snapshot.history, [{ role: 'user', text: original }, { role: 'assistant', text: '请确认。' }])
+  assert.equal(f.calls.length, 1)
+  assert(!JSON.stringify(f.outbound).includes('proposal'))
+  const dispatch = (body: object) => post('realtime/dispatch', { chatId, text: original, ...body })
+  const checkRedirect = async (id: string, index: number, expected: string) => {
+    const raw = await Array.fromAsync(f.store.readSessionLog(physicalSessionId(f.manager.getSessionState(id)!)))
+    assert.deepEqual(raw.flatMap(row => row.direct_input ? [(row.direct_input as { text: string }).text] : []), [expected])
+    assert.equal(f.calls[index]!.model, 'fixture')
+    const sent = f.calls[index]!.messages.filter(m => m.role === 'user' && !isRuntimeContextEvent(m))
+    assert.equal(sent.length, 1)
+    assert.deepEqual(Array.isArray(sent[0]!.content) && sent[0]!.content.slice(1), [{ type: 'text', text: expected }])
+  }
+  assert.equal((await dispatch({ text: ' /clear' })).status, 400)
+  assert.equal((await dispatch({ sessionId })).status, 403)
+  assert.equal((await dispatch({ sessionId: 'web:chat-missing' })).status, 403)
+  authorized = false
+  assert.equal((await dispatch({})).status, 401)
+  authorized = true
+  assert.deepEqual(await (await dispatch({ sessionId: proposal.sessionId })).json(), { sessionId: f.state.sessionId })
+  await waitFor(() => f.calls.length === 2)
+  await checkRedirect(f.state.sessionId, 1, original)
+  f.calls[1]!.resolve(done('Existing result'))
+  await waitFor(() => !f.manager.isSessionBusy(f.state.sessionId))
+  assert.equal((await status()).proposal, undefined)
+  assert.equal((await status()).sessions[0].summary, 'Existing result')
+  const direct = '\n  直接发送！\n不经过模型  \t'
+  const created = await (await dispatch({ text: direct })).json() as { sessionId: string }
+  assert(f.manager.listSessions().some(s => s.sessionId === created.sessionId))
+  await waitFor(() => f.calls.length === 3)
+  await checkRedirect(created.sessionId, 2, direct)
+  assert.equal((await dispatch({ sessionId: created.sessionId, text: 'next' })).status, 200)
+  assert.equal(f.calls[2]!.signal.aborted, false)
+  assert.equal(f.calls.length, 3)
+  f.calls[2]!.resolve(done())
+  await waitFor(() => f.calls.length === 4)
+  assert.match(JSON.stringify(f.calls[3]!.messages.at(-1)), /next/)
+  f.calls[3]!.resolve(done())
+  await waitFor(() => !f.manager.isSessionBusy(created.sessionId))
+  await f.manager.stop()
+  const restored = new SessionManager((f.manager as any).deps)
+  try {
+    await restored.start()
+    assert.deepEqual(await restored.openRealtimeHub(), { ...opened, model: 'voice-model' })
+    assert.deepEqual((await restored.realtimeHubStatus(sessionId)).history, snapshot.history)
+  } finally { await restored.stop() }
+})
 
 test('realtime desktop flags cannot fall through to ordinary messages or select a different owner or device', async t => {
   const { f, send, sessionId } = await realtimeWeb(t)

@@ -120,9 +120,9 @@ import { useAppNotificationSounds } from './composables/useAppNotificationSounds
 
 const route = useRoute()
 const projectsToggleTarget = ref<HTMLElement>()
-const workspaceRoutes: readonly string[] = ['chat', 'attention', 'project-board', 'projects', 'project-workflows', 'project-settings', 'usage', 'settings']
+const workspaceRoutes: readonly string[] = ['chat', 'realtime', 'attention', 'project-board', 'projects', 'project-workflows', 'project-settings', 'usage', 'settings']
 const mobile = provideMobileChrome()
-const mobilePageTitles: Record<string, string> = { get attention() { return t('Attention') }, get 'project-board'() { return t('Project tools') }, get 'project-workflows'() { return t('Workflows') }, get chat() { return t('Chat') }, get projects() { return t('Projects') }, get nodes() { return t('Nodes') }, get usage() { return t('Usage') }, get settings() { return t('Settings') }, get 'project-settings'() { return t('Project settings') }, get spans() { return t('Spans') }, get logs() { return t('Logs') } }
+const mobilePageTitles: Record<string, string> = { get realtime() { return t('Realtime assistant') }, get attention() { return t('Attention') }, get 'project-board'() { return t('Project tools') }, get 'project-workflows'() { return t('Workflows') }, get chat() { return t('Chat') }, get projects() { return t('Projects') }, get nodes() { return t('Nodes') }, get usage() { return t('Usage') }, get settings() { return t('Settings') }, get 'project-settings'() { return t('Project settings') }, get spans() { return t('Spans') }, get logs() { return t('Logs') } }
 const mobilePageTitle = computed(() => mobilePageTitles[String(route.name)] ?? 'Shadow')
 watch(() => route.fullPath, () => { mobile.menuOpen.value = false })
 const ioBridge = createIoBridge()

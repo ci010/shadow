@@ -1,4 +1,5 @@
 import { createDesktopUpdates } from './desktop-updates.js'
+import { installRealtimeWindow } from './realtime-window.js'
 import { installPresence } from './presence.js'
 import { existsSync, mkdirSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
@@ -243,7 +244,9 @@ export function registerIpcHandlers(coordinator: BootstrapCoordinator, startup: 
 }
 
 export function createMainWindow(target: RendererTarget, showOnReady = true, runtimeUserDataPath = app.getPath('userData')): BrowserWindow {
-  const window = new BrowserWindow(framelessWindowOptions(join(import.meta.dirname, 'preload.cjs'), app.isPackaged))
+  const preload = join(import.meta.dirname, 'preload.cjs')
+  const window = new BrowserWindow(framelessWindowOptions(preload, app.isPackaged))
+  installRealtimeWindow(window, target, preload)
   window.setMaxListeners(MAIN_WINDOW_MAX_LISTENERS)
   installMediaPermissions(ipcMain, window, target, {
     getDisplaySources: () => desktopCapturer.getSources({

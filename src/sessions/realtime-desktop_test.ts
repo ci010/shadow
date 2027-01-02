@@ -70,9 +70,8 @@ test('split SSE executes complete lines immediately and serially; verify using b
   }
   assert.equal(await runRealtimeDesktop(options), '已完成')
   assert.deepEqual(actions, ['desktop_type', 'desktop_click'])
-  assert.match(prompts[0], /desktop_type.*@s:e2.*你好/)
-  assert.match(prompts[1], /desktop_click.*@s:e1/)
-  assert.match(prompts[1], /Notes.*Draft.*Submit.*button/)
+  assert.equal(prompts[0], 'App: "Notes"\nWindow: "Draft"\nControl: "Body" ("textfield")\nType: "你好"')
+  assert.equal(prompts[1], 'App: "Notes"\nWindow: "Draft"\nControl: "Submit" ("button")\nAction: Click')
 })
 
 test('HTTP retry cannot replay a started action or execute stale queued actions', async () => {
@@ -279,4 +278,66 @@ test('dispatch validity guard expires on HTTP discard without draining guidance'
     return answer(launch)
   }
   await runRealtimeDesktop(options)
+})
+
+const press = '{"tool":"desktop_press","args":{"window_id":"w-23127","combo":"cmd+f"}}'
+const macWindow = { id: 'w-23127', app_name: '计算器', title: '计算器', visible: true }
+
+test('Mac app_name identifies visible windows and shortcuts use the goal language', async () => {
+  const { options, actions, prompts } = fake()
+  options.goal = '在计算器中查找'
+  const call = options.call
+  options.call = (name, args) => name === 'desktop_list_windows' ? Promise.resolve(JSON.stringify({ ok: true, data: [macWindow] })) : call(name, args)
+  options.infer = async () => answer(actions.length ? done : press)
+  await runRealtimeDesktop(options)
+  assert.deepEqual(actions, ['desktop_press'])
+  assert.deepEqual(prompts, ['应用: "计算器"\n窗口: "计算器"\n按键: Cmd + F'])
+})
+
+test('a missing list permits independent named refs, never blind actions or replay', async () => {
+  for (const error of [new Error('timeout'), new ToolOutcomeUnknownError('timeout'), new Error('accessibility permission denied')]) {
+    const { options, actions, prompts } = fake()
+    const call = options.call
+    options.call = async (name, args) => {
+      if (name === 'desktop_list_windows') throw error
+      return call(name, args)
+    }
+    options.infer = async () => answer(actions.length ? done : click)
+    if (error instanceof ToolOutcomeUnknownError || error.message !== 'timeout') {
+      await assert.rejects(runRealtimeDesktop(options), error)
+      assert.deepEqual(actions, [])
+      assert.deepEqual(prompts, [])
+    } else {
+      await runRealtimeDesktop(options)
+      assert.deepEqual(actions, ['desktop_click'])
+      assert.equal(prompts.length, 1)
+    }
+  }
+})
+
+test('explicit lock, denied access or no usable targets stops before inference or launch', async () => {
+  for (const data of [{ locked: true, windows: [macWindow] }, { permissions: { accessibility: false }, windows: [macWindow] },
+    [], [{ ...macWindow, visible: false }], [{ ...macWindow, app: 'Another' }], [macWindow, macWindow]]) {
+    const { options, actions } = fake()
+    const call = options.call
+    options.call = async (name, args) => {
+      if (name === 'desktop_list_windows') return JSON.stringify({ ok: true, data })
+      if (name === 'desktop_snapshot') throw new Error('timeout')
+      return call(name, args)
+    }
+    options.infer = async () => assert.fail('No actionable desktop')
+    assert.match(await runRealtimeDesktop(options), /锁定|No usable/)
+    assert.deepEqual(actions, [])
+  }
+})
+
+test('sensitive targets cannot be approved', async () => {
+  const { options, actions, prompts } = fake()
+  const call = options.call
+  options.call = async (name, args) => name === 'desktop_list_windows'
+    ? JSON.stringify([{ ...macWindow, app_name: 'Terminal' }]) : call(name, args)
+  options.infer = async () => answer(press)
+  assert.match(await runRealtimeDesktop(options), /敏感/)
+  assert.deepEqual(actions, [])
+  assert.deepEqual(prompts, [])
 })

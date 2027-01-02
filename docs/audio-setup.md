@@ -72,32 +72,40 @@ The app ships the [BSD license](../app/public/libfvad-LICENSE.txt) and
 [patent grant](../app/public/libfvad-PATENTS.txt). No package JS, CDN, external
 model download, new desktop grant or server-side Silero setup is required.
 
-### Desktop control: type or speak
+### Realtime assistant
 
-1. Choose an existing private owner Web chat with no pending work, question,
-   recovery or scheduled follow-up. Select a model with **image input**, such
-   as `deepseek-flash`. Finish changing the chat model before giving a command.
-2. Click **Desktop control** above the composer. Check the device shown and
-   choose **Enable for this chat**. This is the device of the conversation's
-   working directory, **not** necessarily the device displaying the chat.
-   Main-local workdirs use Main. A remote workdir requires its exact online
-   Child and the Child desktop source grant; there is no Main fallback.
-   LayerFS and borrowed sessions aren't supported. The official desktop MCP
-   must be installed and the OS must allow screen capture and accessibility.
-3. Type a short plain-text instruction such as “Open Calculator and check
-   that its window appeared.” No audio setup is required to type. Alternatively,
-   click **Start continuous desktop voice control**. Project-local ASR works
-   directly. For a configured loopback bridge on Main, check its destination
-   and model, then explicitly allow continuous segment uploads. The existing
-   route token pins those uploads. A bridge can itself forward audio.
-4. Speak a correction while the same desktop request is active. A correction
-   replaces outdated intent at the next safe boundary, never an approval or
-   a new queued request. Click, typing and shortcut actions require manual
-   confirmation; inspect the exact target and contents. Losing window focus
-   or receiving a question stops microphone capture, not the desktop action.
-   Click the microphone again when ready to listen. Say **stop** / **停止**
-   while listening, use **Esc** in the focused chat, or use Stop or **Turn off**.
-   These are not OS-global shortcuts. Already dispatched effects cannot be undone.
+Open **Realtime assistant** in the main sidebar (`/realtime`). No existing
+chat is required. This is a separate workspace, not a chat composer mode.
+Choose a Project and workspace, then use **Assistant settings** for its model.
+Each Project/workspace has its own persistent assistant history and model;
+ordinary conversation defaults are unchanged. Opening the page does not
+start recording or request screenshots.
+
+- **Assistant** answers briefly and can check recent Project conversations using
+  a bounded list of titles, statuses and reply excerpts. It can suggest opening
+  a conversation, forwarding the original message or controlling the desktop.
+  Approve a proposal manually. A suggestion is never a tool instruction.
+- **Forward verbatim** lets you select a new conversation or a recent eligible
+  owner conversation. The button on a conversation row selects it as recipient.
+  This path skips the assistant model entirely. It sends the exact submitted text
+  (for speech, the final transcript after review), not an agent-authored task,
+  summary or wrapper. A model-suggested destination uses that same original
+  input, not generated text. Leading slash commands are rejected. A new chat
+  uses the current workspace; existing chats use their own execution settings.
+  Delivery is asynchronous and queued behind existing work. A receipt confirms
+  admission, not completion. Open the destination for full results or to stop it.
+- **Desktop control** requires a model with image input (e.g. `deepseek-flash`).
+  Check the device and disclosure before enabling it. Main-local workspaces
+  use Main, not necessarily the machine displaying the page. Remote workspaces
+  require the exact paired Child and its source grant; there is no Main fallback.
+  LayerFS and borrowed sessions aren't supported. Install the official desktop MCP
+  and grant OS screen capture and accessibility permissions on the target.
+
+Try typing “Open Calculator and check that its window appeared.” No audio
+setup is required. While listening you can also speak a correction for the
+same desktop request. Corrections invalidate pending intent at safe boundaries;
+they cannot approve a click, typing or a shortcut. Confirm these manually.
+Already dispatched effects cannot be undone.
 
 Each decision uses a fresh primary screen capture, available window/control
 names and at most one pre-action comparison frame. These may include other
@@ -116,37 +124,27 @@ clicking, clipboard access or shell. If the target is not identifiable, switch
 to the relevant application or handle the step manually. If an effect is
 unknown, inspect the device; interrupted desktop turns are never replayed.
 
-### Realtime Agent (speech to text answers, without desktop control)
+### Voice and floating controls
 
-In **App settings → Audio input**, enable **Show the Realtime Agent button**
-for the Project. In an existing private, ordinary owner Web conversation with
-local ASR, click the radio button beside the microphone. This separate opt-in
-starts continuous listening and submits recognized speech as **text**, even if
-manual auto-send is off. It does not submit staged drafts, files or references.
-A new conversation must first be established normally. Speech starting with `/`
-is not submitted. Active recovery or an armed follow-up in the ordinary Agent
-blocks voice admission. If the chat is busy, speech is not queued as instructions;
-repeat it once idle. This is not a wake-word or speaker identification system.
+Click the microphone and review the destination before starting. This is
+independent of ordinary chat auto-send. Project-local audio goes to Main. An
+explicitly approved loopback ASR bridge uses a pinned route token and could
+itself forward recordings. The selected language model may be remote. Without
+ASR you can still type. Realtime uses WebRTC VAD (640 ms pre-roll, minimum
+200 ms voiced audio, 300 ms end silence, 15 s cap). It is not speaker ID.
 
-Click the mic-off button or press **Esc** to stop listening and cancel the associated
-voice request. An isolated **stop** or **停止** also stops it after recognition;
-use the button or Esc for immediate cancellation. Leaving the chat or losing
-focus stops capture. Stopping cannot retract text already dispatched. As with
-other Project-local transcription, audio goes to **Main**, not necessarily the
-microphone device. The selected chat model receives the text and may be remote.
+**Floating bar** in Electron opens an always-on-top status and stop control.
+Without it, leaving the page or losing focus stops the microphone. With it,
+listening can continue outside the foreground window. Hiding the bar stops
+listening; opening it does not itself acquire the mic. Use **Stop**, **Esc**
+in the active assistant, or say **stop** / **停止** while listening. The bar
+can return to the assistant for manual confirmation. Stop does not recall a
+message already sent to another session. The Web app has no native overlay.
 
-Realtime uses the bundled WebRTC detector with 640 ms pre-roll, a minimum of
-200 ms voiced audio, 300 ms end silence, and a 15 s segment cap. Each segment
-uses the existing local Project ASR route; this does not keep a model resident.
-The Web send contract requires **both** `realtime: true` and `delivery: "realtime"`
-so a server predating this mode rejects the delivery instead of running General.
-The host restricts it to idle owner chats and uses a separate, single-decision
-runtime, not a persistent change to chat settings. It requests thinking disabled
-(provider support varies), temperature zero, and at most 2048 output tokens.
-Its model input is the latest transcript plus at most six preceding consecutive
-voice exchanges (12,000 UTF-16 units total, excluding the fixed instructions).
-Durable history is retained. The runtime has no tools, screenshots, desktop
-control or synthesized audio. Normal typed messages use the normal Agent.
+Assistant inference requests thinking disabled (provider support varies),
+temperature zero and up to 2048 output tokens. The recent voice transcript is
+bounded to six previous exchanges and 12,000 UTF-16 units, independent of
+ordinary chat history. Desktop observation uses a separate decision loop.
 
 ### Permissions and manual recording
 

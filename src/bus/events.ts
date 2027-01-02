@@ -79,6 +79,7 @@ export interface InboundMessage extends MessageContext {
   realtime?: true
   realtimeDesktop?: true
   realtimeTarget?: string
+  realtimeModel?: string
   /** Web-only untrusted context; never sender metadata or command text. */
   copilotBackground?: import('../shared/copilot-background.ts').CopilotBackground
   /** Text content of the message */

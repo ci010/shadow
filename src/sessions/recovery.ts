@@ -32,7 +32,7 @@ export async function prepareSessionRecovery(store: SessionStore, state: Session
 
 /** Only prefetch bounded tails. Full scans and all mutations stay in input order. */
 export async function readRecoverySource(store: SessionStore, state: SessionState, stats?: { tailReads: number }) {
-  if (state.mode !== 'session') return
+  if (state.mode !== 'session' || state.realtimeHub) return
   const prior = parseSessionRecovery(state.recovery)
   // A settled completed session without stale recovery metadata cannot become interrupted on restart.
   if (state.executionStatus === 'completed' && !prior) return

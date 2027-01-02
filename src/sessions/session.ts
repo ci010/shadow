@@ -309,16 +309,18 @@ export class Session extends BaseSession {
     return this.turn?.message.replyTo?.platformMessageId ?? this.turn?.message.id
   }
 
-  acceptsRealtimeGuide(requestId: string, target: string): boolean {
+  acceptsRealtimeGuide(requestId: string, target: string, model?: string): boolean {
     const turn = this.turn
     const source = turn?.message.source
     return this.accepting && !!turn && !turn.abortController.signal.aborted && this.activeRequestId === requestId
       && source?.kind === 'user' && source.realtimeDesktop === true && source.realtimeTarget === target
+      && source.realtimeModel === model
   }
 
   /** Push a message into this session's inbox or handle it mid-turn. */
   dispatch(msg: SessionInput, llm: LlmRuntimeConfig): void {
     if (!this.accepting) throw new Error(`Session ${this.id} is stopped`)
+    if (this.state.realtimeHub && (msg.source.kind !== 'user' || !msg.source.realtime)) throw new RealtimeAdmissionError(403)
     // The waiter is cleared synchronously on dispatch, before a turn is visible.
     // Never let a realtime message enter steering, abort or buffered delivery.
     if (msg.source.kind === 'user' && hasRealtimeFlags(msg.source)) {
@@ -327,6 +329,11 @@ export class Session extends BaseSession {
         assertRealtimeDesktopScope(this.state, this.id, this.state.projectId, msg.source.realtimeTarget, this.workspace, this.workdirLookup)
       }
       if (!this.quiescent || this.compacting || this.state.recovery) throw new RealtimeAdmissionError(409)
+      if (this.state.realtimeHub) {
+        if (msg.source.realtimeModel !== llm.model) throw new RealtimeAdmissionError(409)
+        this.hubProposal = undefined
+        this.hubFailure = undefined
+      }
     }
     if (msg.kind === 'control' && msg.command.type === 'resume' && !this.quiescent) {
       throw new SessionResumeError('The conversation has active or queued work. Wait before continuing.')
@@ -594,7 +601,8 @@ export class Session extends BaseSession {
           })
         }
       } catch (err) {
-        console.error(errDetail(err), `[session-loop] Error in ${this.id}`)
+        if (this.state.realtimeHub && event.type === 'message') this.failHub(event.msg.id)
+        else console.error(errDetail(err), `[session-loop] Error in ${this.id}`)
         if (event.type === 'realign') {
           const reply = sessionReplyAddress(this.id)
           this.bus.emit('message.outbound', {

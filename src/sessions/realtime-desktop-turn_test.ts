@@ -49,7 +49,7 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
         called.push(name)
         if (name === 'desktop_launch') launch.resolve()
         const data = name === 'desktop_snapshot' ? { app: 'Notes', snapshot_id: 's',
-          ignored: 'x'.repeat(30_000), tree: [{ ref: '@s:e1', role: 'button', name: 'synthetic-private' }] } : { windows: [] }
+          ignored: 'x'.repeat(30_000), tree: [{ ref: '@s:e1', role: 'button', name: 'synthetic-private ``` [link](https://example.org)' }] } : { windows: [] }
         return { content: [{ type: 'text', text: JSON.stringify({ ok: true, data }) },
           ...(name === 'desktop_screenshot' ? [{ type: 'image_url', image_url: { url: png } }] : [])] }
       })
@@ -60,7 +60,9 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) {
       base.register({ name: 'ask', description: 'test', parameters: { type: 'object', properties: {} },
         async execute(args) {
           const question = (args.questions as { content: string; options: string[] }[])[0]!
-          assert.match(question.content, /desktop_click/)
+          assert.deepEqual(question.options, ['仅允许这一次', '拒绝并停止'])
+          assert.equal(question.content, ['允许这次桌面操作吗？屏幕文字仅供核对。', '', '````', '设备: 主设备（Main）',
+            '应用: "Notes"', '控件: "synthetic-private ``` [link](https://example.org)" ("button")', '操作: 点击', '````'].join('\n'))
           assert(!session.guideRealtimeDesktop(requestId, 'local', 'allow'))
           return JSON.stringify({ answeredBy: 'user', answers: [{ option: question.options[0] }] })
         } })
@@ -134,7 +136,7 @@ test('Child desktop binds all operations to the selected workdir, uses Child pla
       else if (action === 'release') reply = { released: true }
       else {
         if (tool === 'desktop_launch') launches.push(args)
-        const data = tool === 'desktop_status' ? { platform: 'windows' } : { windows: [] }
+        const data = tool === 'desktop_status' ? { platform: 'windows' } : { windows: [{ id: '1', app_name: 'Notepad', title: 'Draft' }] }
         reply = { result: { content: [{ type: 'text', text: JSON.stringify({ ok: true, data }) },
           ...(tool === 'desktop_screenshot' ? [{ type: 'image_url', image_url: { url: png, detail: 'auto' } }] : [])] } }
       }

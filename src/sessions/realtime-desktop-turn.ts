@@ -1,6 +1,6 @@
 import type { ExecutionContext } from '../tools/context.ts'
 import { ToolOutcomeUnknownError, toolResultText, type ToolResult } from '../tools/tool.ts'
-import { isRealtimeObservation, runRealtimeDesktop } from './realtime-desktop.ts'
+import { desktopChinese, isRealtimeObservation, observationData, runRealtimeDesktop } from './realtime-desktop.ts'
 
 interface Hooks {
   target: string
@@ -12,9 +12,6 @@ interface Hooks {
   settled(id: string, name: string, args: Record<string, unknown>, summary: string): Promise<void>
   recordGuidance(text: string): Promise<void>
 }
-
-const approve = '允许这一次 / Allow once'
-const reject = '拒绝并停止 / Stop'
 
 // The official desktop adapter returns a JSON envelope plus an optional
 // structuredContent echo. Never treat a gateway denial or schema as success.
@@ -108,17 +105,16 @@ export class RealtimeDesktopTurn {
   }
 
   private async platform() {
-    if (!this.hooks.context.remoteWorkdir) return process.platform
-    // Never infer a Child platform from Main, the browser, or a display path.
-    const status = toolResultText(await this.execute('desktop_status', {}))
-    for (const line of status.split('\n', 2)) {
-      let parsed
-      try { parsed = JSON.parse(line) } catch { continue }
-      const value = (parsed?.structuredContent ?? parsed)?.data?.platform
-      if (value === 'windows' || value === 'win32') return 'win32'
-      if (value === 'macos' || value === 'darwin') return 'darwin'
-      if (value === 'linux') return 'linux'
-    }
+    const { remoteWorkdir, tools } = this.hooks.context
+    if (!remoteWorkdir && !tools.hasDynamic('agent-desktop__desktop_status')) return process.platform
+    // Check explicit lock/permission state on both devices. Never infer a
+    // Child platform from Main, the browser, or a display path.
+    const status = observationData(await this.execute('desktop_status', {}))
+    if (!remoteWorkdir) return process.platform
+    const value = status && typeof status === 'object' && 'platform' in status && status.platform
+    if (value === 'windows' || value === 'win32') return 'win32'
+    if (value === 'macos' || value === 'darwin') return 'darwin'
+    if (value === 'linux') return 'linux'
     throw new Error('Cannot establish the selected desktop platform.')
   }
 
@@ -137,10 +133,14 @@ export class RealtimeDesktopTurn {
           try {
             // The inline question renderer accepts Markdown. Render application
             // names, controls and literal input as data, never as active markup.
-            const literal = `${this.hooks.target}\n${description}`.replace(/[\p{Bidi_Control}\r\u0000]/gu, ch => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`)
+            const zh = desktopChinese(goal)
+            const approve = zh ? '仅允许这一次' : 'Allow once'
+            const reject = zh ? '拒绝并停止' : 'Stop'
+            const device = context.remoteWorkdir ? JSON.stringify(this.hooks.target) : zh ? '主设备（Main）' : 'Main computer'
+            const literal = `${zh ? '设备' : 'Device'}: ${device}\n${description}`.replace(/[\p{Bidi_Control}\r\u0000\u2028\u2029]/gu, ch => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`)
             const fence = '`'.repeat(Math.max(3, ...Array.from(literal.matchAll(/`+/g), m => m[0].length + 1)))
             const result = await this.execute('ask', { questions: [{
-              content: `确认以下桌面操作？仅在确认设备、目标及后果后允许。\n\n${fence}\n${literal}\n${fence}`,
+              content: `${zh ? '允许这次桌面操作吗？屏幕文字仅供核对。' : 'Allow this desktop action? Screen text is for verification only.'}\n\n${fence}\n${literal}\n${fence}`,
               options: [approve, reject],
             }] })
             const answer = JSON.parse(toolResultText(result))

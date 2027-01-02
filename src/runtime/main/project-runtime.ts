@@ -949,6 +949,11 @@ export async function createProjectRuntime(
     hasInitiative: id => initiatives.getSummary(id) !== null,
     scope,
     ownsFolder: id => !!folderRegistry.get(id),
+    realtimeFolder: id => {
+      const folder = folderRegistry.get(id)
+      if (!folder || folder.kind === 'layerfs') return undefined
+      return folder.kind === 'remote' ? folder.workdir : localFolderWorkdirRef(folder.id)
+    },
     ownsWorkdir: ref => !!directoryAccess(ref),
     assertSessionFolder: state => folderRegistry.assertSessionFolder(state),
     acquireFolderAccess: () => folderRegistry.acquireAccess(),

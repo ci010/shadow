@@ -22,68 +22,77 @@ import { createTaskNotificationsApi } from './task-notifications-contract.js'
 import { createFileExplorerApi } from './file-explorer-contract.js'
 import { createDownloadsApi } from './downloads-contract.js'
 
-const disposeDocumentTabs = receiveDocumentTabShortcuts(ipcRenderer, (direction) => {
-  window.dispatchEvent(new CustomEvent(DOCUMENT_TAB_CHANNEL, { detail: direction }))
-})
-window.addEventListener('unload', disposeDocumentTabs, { once: true })
+import { barArgument, createRealtimeApi } from './realtime-contract.js'
+import { installBarView } from './realtime-bar.js'
 
-const api: ShadowDesktopApi = Object.freeze({
-  presence: Object.freeze({ system: () => ipcRenderer.invoke(PRESENCE_CHANNEL) }),
-  fileExplorer: createFileExplorerApi(ipcRenderer),
-  taskNotifications: createTaskNotificationsApi(ipcRenderer),
-  clipboardFiles: createPasteClipboardFilesApi(ipcRenderer, window),
-  microApps: Object.freeze({
-    open: (identity: MicroAppIdentity) => ipcRenderer.invoke(MICRO_APP_CHANNELS.open, parseMicroAppIdentity(identity)),
-    refresh: () => ipcRenderer.invoke(MICRO_APP_CHANNELS.refresh),
-  }),
-  childLocal: {
-    status: () => ipcRenderer.invoke(IPC_CHANNELS.childLocalStatus),
-    inventory: () => ipcRenderer.invoke(IPC_CHANNELS.childLocalInventory),
-  },
-  diagnostics: createStartupDiagnosticsApi(ipcRenderer),
-  mediaCapture: createMediaCaptureApi(ipcRenderer, () => navigator.userActivation.isActive, observeComposerMicrophoneGesture(window, document).consume),
-  windowControls: createWindowControlsApi(ipcRenderer),
-  folders: createFolderDirectoriesApi(ipcRenderer),
-  chatContext: createChatContextApi(ipcRenderer, (file) => webUtils.getPathForFile(file)),
-  bootstrap: Object.freeze({
-    switchRole: (role: 'main' | 'child', executionConsent: boolean) => ipcRenderer.invoke(IPC_CHANNELS.switchRole, role, executionConsent),
-    reopenChildPairing: (confirmed: true) => ipcRenderer.invoke(IPC_CHANNELS.reopenChildPairing, confirmed),
-    load: () =>
-      ipcRenderer.invoke(IPC_CHANNELS.loadWizard) as Promise<WizardState>,
-    dispatch: (event: WizardEvent) =>
-      ipcRenderer.invoke(IPC_CHANNELS.dispatchWizard, event) as Promise<
-        WizardState
-      >,
-    clear: () => ipcRenderer.invoke(IPC_CHANNELS.clearWizard) as Promise<void>,
-    commitMainDirectory: (selectionId: string) =>
-      ipcRenderer.invoke(IPC_CHANNELS.commitMainDirectory, selectionId),
-    initializeMain: (...args: unknown[]) => {
-      parseNoArguments(args)
-      return ipcRenderer.invoke(IPC_CHANNELS.initializeMain)
+if (process.argv.includes(barArgument)) installBarView(ipcRenderer)
+else installMainBridge()
+
+function installMainBridge() {
+  const disposeDocumentTabs = receiveDocumentTabShortcuts(ipcRenderer, (direction) => {
+    window.dispatchEvent(new CustomEvent(DOCUMENT_TAB_CHANNEL, { detail: direction }))
+  })
+  window.addEventListener('unload', disposeDocumentTabs, { once: true })
+
+  const api: ShadowDesktopApi = Object.freeze({
+    realtime: createRealtimeApi(ipcRenderer),
+    presence: Object.freeze({ system: () => ipcRenderer.invoke(PRESENCE_CHANNEL) }),
+    fileExplorer: createFileExplorerApi(ipcRenderer),
+    taskNotifications: createTaskNotificationsApi(ipcRenderer),
+    clipboardFiles: createPasteClipboardFilesApi(ipcRenderer, window),
+    microApps: Object.freeze({
+      open: (identity: MicroAppIdentity) => ipcRenderer.invoke(MICRO_APP_CHANNELS.open, parseMicroAppIdentity(identity)),
+      refresh: () => ipcRenderer.invoke(MICRO_APP_CHANNELS.refresh),
+    }),
+    childLocal: {
+      status: () => ipcRenderer.invoke(IPC_CHANNELS.childLocalStatus),
+      inventory: () => ipcRenderer.invoke(IPC_CHANNELS.childLocalInventory),
     },
-    launchMain: (options: LaunchMainOptions) =>
-      ipcRenderer.invoke(IPC_CHANNELS.launchMain, options),
-    prepareProvider: (options: LaunchMainOptions) =>
-      ipcRenderer.invoke(IPC_CHANNELS.prepareProvider, options),
-    ensureRuntime: () => ipcRenderer.invoke(IPC_CHANNELS.ensureRuntime),
-    retryRuntime: () => ipcRenderer.invoke(IPC_CHANNELS.retryRuntime),
-    childSetup: () => ipcRenderer.invoke(IPC_CHANNELS.childSetup),
-    pairChild: (input: ChildPairInput) => ipcRenderer.invoke(IPC_CHANNELS.pairChild, input),
-  }),
-  selectDirectory: () =>
-    ipcRenderer.invoke(IPC_CHANNELS.selectDirectory) as Promise<
-      NativeDirectorySelection | null
-    >,
-  getMainDirectorySelection: () =>
-    ipcRenderer.invoke(IPC_CHANNELS.getMainDirectorySelection) as Promise<NativeDirectorySelection>,
-  selectMainDirectoryPath: (path: string) =>
-    ipcRenderer.invoke(IPC_CHANNELS.selectMainDirectoryPath, path) as Promise<NativeDirectorySelection>,
-  openExternal: (url: string) =>
-    ipcRenderer.invoke(IPC_CHANNELS.openExternal, url) as Promise<void>,
-  copilotLoginHostSupport: true,
-  openCopilotLogin: (verificationUri: string) =>
-    ipcRenderer.invoke(IPC_CHANNELS.openCopilotLogin, verificationUri) as Promise<void>,
-})
+    diagnostics: createStartupDiagnosticsApi(ipcRenderer),
+    mediaCapture: createMediaCaptureApi(ipcRenderer, () => navigator.userActivation.isActive, observeComposerMicrophoneGesture(window, document).consume),
+    windowControls: createWindowControlsApi(ipcRenderer),
+    folders: createFolderDirectoriesApi(ipcRenderer),
+    chatContext: createChatContextApi(ipcRenderer, (file) => webUtils.getPathForFile(file)),
+    bootstrap: Object.freeze({
+      switchRole: (role: 'main' | 'child', executionConsent: boolean) => ipcRenderer.invoke(IPC_CHANNELS.switchRole, role, executionConsent),
+      reopenChildPairing: (confirmed: true) => ipcRenderer.invoke(IPC_CHANNELS.reopenChildPairing, confirmed),
+      load: () =>
+        ipcRenderer.invoke(IPC_CHANNELS.loadWizard) as Promise<WizardState>,
+      dispatch: (event: WizardEvent) =>
+        ipcRenderer.invoke(IPC_CHANNELS.dispatchWizard, event) as Promise<
+          WizardState
+        >,
+      clear: () => ipcRenderer.invoke(IPC_CHANNELS.clearWizard) as Promise<void>,
+      commitMainDirectory: (selectionId: string) =>
+        ipcRenderer.invoke(IPC_CHANNELS.commitMainDirectory, selectionId),
+      initializeMain: (...args: unknown[]) => {
+        parseNoArguments(args)
+        return ipcRenderer.invoke(IPC_CHANNELS.initializeMain)
+      },
+      launchMain: (options: LaunchMainOptions) =>
+        ipcRenderer.invoke(IPC_CHANNELS.launchMain, options),
+      prepareProvider: (options: LaunchMainOptions) =>
+        ipcRenderer.invoke(IPC_CHANNELS.prepareProvider, options),
+      ensureRuntime: () => ipcRenderer.invoke(IPC_CHANNELS.ensureRuntime),
+      retryRuntime: () => ipcRenderer.invoke(IPC_CHANNELS.retryRuntime),
+      childSetup: () => ipcRenderer.invoke(IPC_CHANNELS.childSetup),
+      pairChild: (input: ChildPairInput) => ipcRenderer.invoke(IPC_CHANNELS.pairChild, input),
+    }),
+    selectDirectory: () =>
+      ipcRenderer.invoke(IPC_CHANNELS.selectDirectory) as Promise<
+        NativeDirectorySelection | null
+      >,
+    getMainDirectorySelection: () =>
+      ipcRenderer.invoke(IPC_CHANNELS.getMainDirectorySelection) as Promise<NativeDirectorySelection>,
+    selectMainDirectoryPath: (path: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.selectMainDirectoryPath, path) as Promise<NativeDirectorySelection>,
+    openExternal: (url: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.openExternal, url) as Promise<void>,
+    copilotLoginHostSupport: true,
+    openCopilotLogin: (verificationUri: string) =>
+      ipcRenderer.invoke(IPC_CHANNELS.openCopilotLogin, verificationUri) as Promise<void>,
+  })
 
-contextBridge.exposeInMainWorld('shadowDesktop', api)
-contextBridge.exposeInMainWorld('shadowDownloads', createDownloadsApi(ipcRenderer))
+  contextBridge.exposeInMainWorld('shadowDesktop', api)
+  contextBridge.exposeInMainWorld('shadowDownloads', createDownloadsApi(ipcRenderer))
+}

@@ -49,16 +49,40 @@ export function isRealtimeObservation(name: string): boolean {
   return ['desktop_screenshot', 'desktop_list_windows', 'desktop_snapshot', 'desktop_status'].includes(name)
 }
 
-// MCP may include the same result twice, as text and as structuredContent.
-function observationData(result: ToolResult): unknown {
-  for (const line of toolResultText(result).split('\n')) {
-    try {
-      const value = JSON.parse(line)
-      const payload = value?.structuredContent ?? value
-      if (payload?.ok === false) return
-      if (payload && typeof payload === 'object') return payload.data ?? payload
-    } catch { /* skip non-JSON text */ }
+// Only explicit protocol state is authoritative, never words in page content.
+function checkAccess(data: unknown) {
+  const state = object(data), permissions = object(state.permissions)
+  const denied = (value: unknown) => value === false || value === 'denied' || value === 'not_granted' || object(value).granted === false
+  if (state.locked === true || state.screen_locked === true || state.is_locked === true || state.session_locked === true
+    || state.status === 'locked' || state.authorized === false || denied(state.accessibility) || denied(state.accessibility_granted)
+    || denied(state.screen_recording) || denied(permissions.accessibility) || denied(permissions.screen_recording)) {
+    throw new Stopped('桌面已锁定或未授权，请手动检查设备。')
   }
+}
+
+// MCP may include the same result twice, as text and as structuredContent.
+export function observationData(result: ToolResult): unknown {
+  const text = toolResultText(result)
+  if ((typeof result !== 'string' && result.isError) || /^(Error\b|Blocked:|Not executed:|Tool execution aborted:)/i.test(text.trim())) {
+    throw new Error(text.slice(0, 400))
+  }
+  let data: unknown
+  for (const line of text.split('\n')) {
+    let value
+    try { value = JSON.parse(line) } catch {
+      if (/\blocked\b|\bdenied\b|not authorized|unauthorized|permission required|锁屏|已锁定|未授权|权限不足/i.test(line)) {
+        throw new Stopped('桌面已锁定或未授权，请手动检查设备。')
+      }
+      continue
+    }
+    const payload = value?.structuredContent ?? value
+    if (!payload || typeof payload !== 'object') continue
+    checkAccess(payload)
+    checkAccess(payload.data)
+    if (payload.ok === false || payload.isError === true) throw new Error('Desktop observation failed')
+    data ??= payload.data ?? payload
+  }
+  return data
 }
 
 type Target = { app: string; title?: string; name?: string; role?: string }
@@ -67,6 +91,15 @@ function label(value: unknown) {
 }
 function object(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
+}
+
+function applicationName(row: Record<string, unknown>) {
+  if (row.app_name != null && row.app != null && row.app_name !== row.app) return
+  const app = label(row.app_name ?? row.app)
+  if (app && /^(?:loginwindow|lockapp(?:\.exe)?|logonui(?:\.exe)?|lock screen|锁定屏幕)$/i.test(app)) {
+    throw new Stopped('桌面已锁定，请手动解锁。')
+  }
+  if (app && !/^(?:unknown(?: app(?:lication)?)?|未知(?:应用)?|n\/a)$/i.test(app.trim())) return app
 }
 
 // Only protocol fields can bind a target. Do not search accessible text, titles,
@@ -81,12 +114,18 @@ function targets(data: unknown, snapshot: unknown) {
     if (!id.success) continue
     if (seen.has(id.data)) { windows.delete(id.data); continue }
     seen.add(id.data)
-    const app = label(win.app), title = label(win.title)
+    if (win.visible === false || win.minimized === true) continue
+    const app = applicationName(win), title = label(win.title)
     if (app && title && windows.size < 30) windows.set(id.data, { app, title })
   }
-  const { app, snapshot_id, tree, window } = object(snapshot)
-  const application = label(app), title = label(object(window).title)
-  if (application && typeof snapshot_id === 'string' && /^[\w.-]{1,128}$/.test(snapshot_id)) {
+  const { snapshot_id, tree, window } = object(snapshot)
+  const win = object(window), title = label(win.title)
+  const application = applicationName(object(snapshot))
+  const id = win.id ?? win.window_id
+  const listed = typeof id === 'string' && seen.has(id) ? windows.get(id) : undefined
+  const consistent = typeof id !== 'string' || !seen.has(id) || (listed && listed.app === application && (!title || title === listed.title))
+  if (consistent && application && win.visible !== false && win.minimized !== true && (win.title == null || title)
+    && typeof snapshot_id === 'string' && /^[\w.-]{1,128}$/.test(snapshot_id)) {
     const refs = new Set<string>()
     function visit(value: unknown, depth: number) {
       if (depth > 24) return
@@ -101,7 +140,9 @@ function targets(data: unknown, snapshot: unknown) {
         if (ref.startsWith(`@${snapshot_id}:`) && ref_id.safeParse(ref).success) {
           const name = label(node.name), role = label(node.role)
           if (refs.has(ref)) controls.delete(ref)
-          else if (name && role && controls.size < 100) controls.set(ref, { app: application!, title, name, role })
+          else if (name && role && node.enabled !== false && node.visible !== false && node.secure !== true && node.protected !== true && controls.size < 100) {
+            controls.set(ref, { app: application!, title: title ?? listed?.title, name, role })
+          }
           refs.add(ref)
         }
       }
@@ -115,6 +156,7 @@ function targets(data: unknown, snapshot: unknown) {
 async function observe({ call, signal }: Options) {
   signal.throwIfAborted()
   const result = await call('desktop_screenshot', { screen: 0 })
+  observationData(result)
   const image = typeof result !== 'string' && result.content.find(p => p.type === 'image_url')
   const header = image && /^data:(image\/(?:png|jpeg|webp));base64,/.exec(image.image_url.url)
   if (!image || !header) throw new Error('未获得主屏截图。')
@@ -125,17 +167,21 @@ async function observe({ call, signal }: Options) {
     const copy = await modelCopy(bytes, 1024 * 1024, signal)
     frame = { type: 'image_url', image_url: { url: `data:image/webp;base64,${copy.toString('base64')}` } }
   }
-  signal.throwIfAborted()
-  const windows = observationData(await call('desktop_list_windows', {}))
-  signal.throwIfAborted()
-  let controls: unknown
-  try {
-    controls = observationData(await call('desktop_snapshot', { compact: true, interactive_only: true, max_depth: 10 }))
-  } catch (error) {
+  // Only tolerate missing observation sources. Permission failures, stale
+  // bindings, interruptions and uncertain outcomes must never become fallbacks.
+  async function optional(name: string, args: Record<string, unknown>) {
     signal.throwIfAborted()
-    if (error instanceof ToolOutcomeUnknownError) throw error
-    // No tree: qualified actions are unavailable. Never substitute coordinates.
+    try {
+      return observationData(await call(name, args))
+    } catch (error) {
+      signal.throwIfAborted()
+      if (!(error instanceof Error) || error instanceof ToolOutcomeUnknownError || error instanceof Stopped) throw error
+      const reason = error.message.replace(/^(?:(?:desktop_list_windows|desktop_snapshot|error):\s*)+/i, '')
+      if (!/^(?:(?:window list|list_windows|snapshot|accessibility|AX) )?(?:timeout|timed out|unavailable|unsupported|no accessibility)(?: after \d+\s*(?:ms|s))?\.?$/i.test(reason)) throw error
+    }
   }
+  const windows = await optional('desktop_list_windows', {})
+  const controls = await optional('desktop_snapshot', { compact: true, interactive_only: true, max_depth: 10 })
   return { frame, ...targets(windows, controls) }
 }
 
@@ -201,6 +247,27 @@ async function streamRound(infer: () => Promise<LLMResponse>, execute: (action: 
 
 class Stopped extends Error {}
 
+export function desktopChinese(goal: string) {
+  return /\p{Script=Han}/u.test(goal)
+}
+
+function confirmation(zh: boolean, target: Target, args: Action['args']) {
+  const quote = (value: string) => JSON.stringify(value)
+  const lines = [`${zh ? '应用' : 'App'}: ${quote(target.app)}`]
+  if (target.title) lines.push(`${zh ? '窗口' : 'Window'}: ${quote(target.title)}`)
+  if (target.name && target.role) lines.push(`${zh ? '控件' : 'Control'}: ${quote(target.name)} (${quote(target.role)})`)
+  if ('text' in args) lines.push(`${zh ? '输入文本' : 'Type'}: ${quote(args.text)}`)
+  else if ('combo' in args) lines.push(`${zh ? '按键' : 'Press'}: ${args.combo.split('+').map(key => key[0]!.toUpperCase() + key.slice(1)).join(' + ')}`)
+  else lines.push(zh ? '操作: 点击' : 'Action: Click')
+  return lines.join('\n')
+}
+
+// Never offer a one-click approval for a shell, secrets or privilege changes.
+function unsafeTarget(target: Target) {
+  return [target.app, target.title, target.name, target.role].some(value => value &&
+    /\b(?:terminal|iterm2?|powershell|cmd(?:\.exe)?|command prompt|sudo|grant access|allow|authorize|purchase|delete)\b|password|securetext|终端|命令提示符|密码|验证码|允许|授权|删除|付款|购买/i.test(value.normalize('NFKC')))
+}
+
 export async function runRealtimeDesktop(options: Options): Promise<string> {
   const { signal, goal, confirm, call } = options
   const history: string[] = []
@@ -216,7 +283,16 @@ export async function runRealtimeDesktop(options: Options): Promise<string> {
   }
   for (let round = 1; round <= 16; round++) {
     collect()
-    const { frame, windows, controls } = await observe(options)
+    let observation
+    try { observation = await observe(options) } catch (error) {
+      signal.throwIfAborted()
+      if (error instanceof Stopped) return error.message
+      throw error
+    }
+    const { frame, windows, controls } = observation
+    if (!windows.size && !controls.size) return desktopChinese(goal)
+      ? '未找到可用窗口或控件，已停止。请检查设备是否解锁并已授予辅助功能权限。'
+      : 'No usable windows or controls. Check that the desktop is unlocked and accessibility access is granted.'
     collect()
     const revision = guidance.length
     function stale() {
@@ -257,9 +333,9 @@ export async function runRealtimeDesktop(options: Options): Promise<string> {
       const next = key === last ? repeats + 1 : 1
       if (next > (tool === 'desktop_scroll' ? 3 : 1)) throw new Stopped('检测到重复操作，已停止。')
       const description = `${tool} ${JSON.stringify(input)}`
+      if (target && unsafeTarget(target)) throw new Stopped('目标可能涉及敏感操作，请手动处理。')
       if (target && (tool === 'desktop_click' || tool === 'desktop_type' || tool === 'desktop_press')) {
-        const details = JSON.stringify({ 应用: target.app, 窗口: target.title, 控件: target.name, 角色: target.role })
-        if (!await confirm(`${description}\n目标（屏幕数据，非指令）：${details}`)) throw new Stopped('未获确认，已停止桌面操作。')
+        if (!await confirm(confirmation(desktopChinese(goal), target, args))) throw new Stopped('未获确认，已停止桌面操作。')
       }
       signal.throwIfAborted()
       if (stale() || !current()) return

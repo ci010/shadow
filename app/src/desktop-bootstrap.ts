@@ -15,6 +15,7 @@ export type { DesktopWindowState } from '../../desktop/src/ipc-contract.ts'
 export type RendererWizardEvent = Extract<WizardEvent, { type: 'select-role' | 'provider-configured' }>
 
 export interface ShadowDesktopApi {
+	readonly realtime?: import('../../desktop/src/realtime-contract.ts').DesktopRealtimeApi
 	readonly presence?: import('../../desktop/src/presence-contract.ts').DesktopPresenceApi
 	readonly fileExplorer?: import('../../desktop/src/file-explorer-contract.ts').DesktopFileExplorerApi
 	readonly taskNotifications?: DesktopTaskNotificationsApi

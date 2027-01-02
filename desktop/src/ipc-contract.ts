@@ -72,6 +72,7 @@ export interface ShadowDesktopApi {
     revealStartupLog(): Promise<void>
   }
   readonly mediaCapture: DesktopMediaCaptureApi
+  readonly realtime: import('./realtime-contract.js').DesktopRealtimeApi
   readonly windowControls: DesktopWindowControls
   readonly folders: {
     selectDirectory(): Promise<string | null>

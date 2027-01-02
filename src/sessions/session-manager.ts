@@ -14,6 +14,8 @@ import { validateOptionImages } from './input-option-images.ts'
 import { automaticWorkSessionSchema } from '../cron/work-dispatch-contract.ts'
 import { canUseSessionNotes, parseSessionFocus, parseSessionFollowUp, parseSessionNotes, selfSessionMetadata, sessionTopic } from './session-metadata.ts'
 import { isOwnerSession } from './owner-policy.ts'
+import { hubTranscript, isRealtimeHub, realtimeHubId, type HubRow } from './realtime-hub.ts'
+import { sessionActivityReadModel } from './activity-invalidation.ts'
 import { isImportedContext, reflectionScope, type ReflectionHost, type ReflectionHook, type ReflectionPoint } from './reflection-hook.ts'
 import { FOLLOW_UP_SOURCE } from './session-follow-up.ts'
 import { FollowUpScheduler } from './follow-up-scheduler.ts'
@@ -148,6 +150,7 @@ export interface SessionManagerDeps {
   scope?: ProjectScope
   evalBridge?: ToolBridgeFactory
   ownsFolder?: (folderId: string) => boolean
+  realtimeFolder?: (folderId: string) => WorkdirRefV2 | undefined
   ownsWorkdir?: (workdir: WorkdirRefV2) => boolean
   assertSessionFolder?: (state: SessionState) => void
   acquireFolderAccess?: () => () => void
@@ -1278,6 +1281,144 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
   setAutomaticWorkAdmission(handler: WorkAdmission, reconciled?: (entry: WorkKickoff, inspectReason?: string) => Promise<void>): void {
     this.workInbox.setAutomaticWorkAdmission(handler, reconciled)
   }
+  private hubState(id: string): SessionState {
+    const state = this.sessionStates[id]
+    if (!this.projectId || state?.realtimeHub !== true || state.workspaceRoot
+      || id !== realtimeHubId(this.projectId, state.folderId, state.workdir)) throw new RealtimeAdmissionError(403)
+    this.assertRealtimeDesktopTarget(id, state.workdir?.nodeId ?? LOCAL_NODE_ID)
+    return state
+  }
+
+  private hubModel(state: SessionState): string {
+    const model = state.config?.model ?? this.deps.getLlmRuntimeConfig?.().model
+    if (!model) throw new RealtimeAdmissionError(403)
+    return model
+  }
+
+  private checkHubModel(sessionId: string, input: SessionInput) {
+    if (!isRealtimeHub(sessionId)) return
+    if (input.source.kind !== 'user' || !input.source.realtimeModel) throw new RealtimeAdmissionError(400)
+    if (input.source.realtimeModel !== this.hubModel(this.hubState(sessionId))) throw new RealtimeAdmissionError(409)
+  }
+
+  async openRealtimeHub(folderId?: string, model?: string) {
+    if (!this.projectId) throw new RealtimeAdmissionError(403)
+    const workdir = folderId ? this.deps.realtimeFolder?.(folderId) : undefined
+    if (folderId && !workdir) throw new RealtimeAdmissionError(403)
+    const sessionId = realtimeHubId(this.projectId, folderId, workdir)
+    const target = workdir?.nodeId ?? LOCAL_NODE_ID
+    const defaults = this.deps.getLlmRuntimeConfig?.()
+    if (!defaults) throw new RealtimeAdmissionError(403)
+    if (model) {
+      try { await this.validateExecutionInference({ model }) }
+      catch { throw new RealtimeAdmissionError(400) }
+    }
+    return this.withSessionPreparation(sessionId, async () => {
+      if (!this.sessionStates[sessionId]) {
+        const candidate = { projectId: this.projectId, sessionId, segmentIndex: 0, folderId, workdir }
+        assertRealtimeDesktopScope(candidate, sessionId, this.projectId, target, this.workspace, this.workdirLookup)
+        const release = this.acquireFolderAccess()
+        try {
+          await this.withStateCreation(sessionId, () => this.buildSessionWithAccess(sessionId, undefined,
+            { folderId, workdir, mode: 'session', agentType: 'general', model }))
+        } finally { release() }
+      }
+      const state = this.hubState(sessionId)
+      if (model && model !== state.config?.model) {
+        if (this.hasSessionWork(sessionId)) throw new RealtimeAdmissionError(409)
+        await this.setSessionConfig(sessionId, { model })
+      }
+      return { chatId: sessionId.slice(4), sessionId, target, model: this.hubModel(state) }
+    })
+  }
+
+  private ordinaryHubTarget(id: string): SessionState | undefined {
+    const state = this.sessionStates[id]
+    if (!state || !id.startsWith('web:chat-') || isRealtimeHub(id) || state.realtimeHub || this.deleting.has(id) || state.workspaceRoot
+      || !realtimeDestination(state, id, this.projectId) || this.isManagedConversation(id)
+      || this.deps.conversationPolicies?.personal?.(id) || this.resolveSessionIdentity(id) !== id) return
+    try {
+      this.assertFolderAccess(id)
+      this.assertHistoryWritable(id)
+      if (!resolveSessionLocations(this.workspace, state, undefined, this.workdirLookup).workdir.available) return
+    } catch { return }
+    return state
+  }
+
+  // Polling status must not reopen every ordinary log on every request. Cache
+  // only the bounded preview, never access checks or mutable activity state.
+  private readonly hubPreviews = new WeakMap<SessionState, { stamp: string; title: string; summary?: string }>()
+
+  private async hubRows(): Promise<HubRow[]> {
+    const recent: SessionState[] = []
+    const candidates = Object.values(this.sessionStates).filter(s => s.sessionId.startsWith('web:chat-') && !s.realtimeHub)
+    const stamp = (s: SessionState) => s.lastUserMessageAt && s.lastUserMessageAt > (s.lastActivityAt ?? '')
+      ? s.lastUserMessageAt : s.lastActivityAt ?? ''
+    for (const state of candidates.sort((a, b) => stamp(b).localeCompare(stamp(a)))) {
+      if (this.ordinaryHubTarget(state.sessionId)) recent.push(state)
+      if (recent.length === 16) break
+    }
+    const rows = await Promise.all(recent.map(async state => {
+      const { sessionId } = state
+      const busy = this.isSessionBusy(sessionId)
+      const revision = JSON.stringify([state.segmentIndex, sessionTopic(state), state.lastActivityAt, state.lastUserMessageAt,
+        state.finalReplyTimes?.at(-1), state.executionStatus, busy])
+      let preview = this.hubPreviews.get(state)
+      if (preview?.stamp !== revision) {
+        const tail = !busy && state.lastActivityAt ? await this.store.readRecoveryTail?.(physicalSessionId(state),
+          row => row.role === 'user' || row.role === 'assistant') : undefined
+        const last = tail?.rows[0]
+        const summary = last?.role === 'assistant' && typeof last.content === 'string'
+          && !(Array.isArray(last.tool_calls) && last.tool_calls.length) ? last.content.trim().slice(0, 300) : undefined
+        const title = sessionTopic(state) || await this.getFirstUserMessage(sessionId, state) || sessionId
+        preview = { stamp: revision, title: title.slice(0, 120), summary }
+        this.hubPreviews.set(state, preview)
+      }
+      return { sessionId, title: preview.title, busy, summary: preview.summary,
+        status: busy ? sessionActivityReadModel(this, sessionId).stage : state.executionStatus ?? 'pending' }
+    }))
+    return rows.filter((row, index) => this.ordinaryHubTarget(row.sessionId) === recent[index])
+  }
+
+  async realtimeHubStatus(id: string) {
+    this.hubState(id)
+    const sessions = await this.hubRows()
+    const transcript = this.getActiveSession(id)?.history ?? (await this.getHistory(id, { maxMessages: 128 })).messages
+    const model = this.hubModel(this.hubState(id))
+    const { stage, activeRequestId } = sessionActivityReadModel(this, id)
+    const busy = this.isSessionBusy(id)
+    const active = this.getActiveSession(id)
+    return { busy, model, requestId: activeRequestId ?? undefined, stage, history: hubTranscript(transcript), sessions,
+      failure: active?.hubFailure, proposal: busy ? undefined : active?.hubProposal }
+  }
+
+  async dispatchRealtimeHub(id: string, text: string, target: string | undefined, connected: () => void) {
+    const hub = this.hubState(id)
+    const pending = this.getActiveSession(id)?.hubProposal
+    if (!text.trim() || text.trimStart().startsWith('/') || text.length > 12_000) throw new RealtimeAdmissionError(400)
+    const sessionId = target ?? newChatSessionId(key => this.getSessionState(key))
+    if (!target) await this.buildSession(sessionId, undefined, { folderId: hub.folderId, workdir: hub.workdir,
+      mode: 'session', agentType: 'general' })
+    const state = this.ordinaryHubTarget(sessionId)
+    if (!state) throw new RealtimeAdmissionError(403)
+    const guard = () => {
+      connected()
+      if (this.hubState(id) !== hub || this.ordinaryHubTarget(sessionId) !== state) throw new RealtimeAdmissionError(403)
+    }
+    // This is an explicit owner POST, never a continuation of model output.
+    // Deliver directly to the existing mailbox so no slash-command router runs.
+    const release = this.acquireFolderAccess()
+    const messageId = crypto.randomUUID()
+    try {
+      await this.deliver(sessionId, channelMessageInput({ channel: 'web', senderId: 'web-user', senderName: 'web-user', admin: true,
+        chatId: sessionId.slice(4), messageId, platformMessageId: messageId, content: text, timestamp: new Date().toISOString(),
+        delivery: 'queue', channelInputGuard: guard }))
+    } finally { release() }
+    const active = this.getActiveSession(id)
+    if (active && active.hubProposal === pending) active.hubProposal = undefined
+    return { sessionId }
+  }
+
   assertRealtimeDesktopTarget(sessionId: string, target: string): void {
     if (this.stopped || this.deleting.has(sessionId) || this.resolveSessionIdentity(sessionId) !== sessionId
       || this.isManagedConversation(sessionId) || this.deps.conversationPolicies?.personal?.(sessionId)) throw new RealtimeAdmissionError(403)
@@ -1298,7 +1439,8 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
       this.authorizeConversationInput(sessionId, input)
       this.assertRealtimeDesktopTarget(sessionId, input.source.realtimeTarget)
       const session = this.sessions[sessionId]
-      if (!(session instanceof Session) || !session.acceptsRealtimeGuide(input.id, input.source.realtimeTarget)
+      this.checkHubModel(sessionId, input)
+      if (!(session instanceof Session) || !session.acceptsRealtimeGuide(input.id, input.source.realtimeTarget, input.source.realtimeModel)
         || this.inputs.get(sessionId, true) || !session.guideRealtimeDesktop(input.id, input.source.realtimeTarget, input.content)) {
         throw new RealtimeAdmissionError(409)
       }
@@ -1308,6 +1450,9 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
   /** Resolves after preparation and admission, never after model completion. */
   deliver(sessionId: string, input: SessionInput, llm?: LlmRuntimeConfig): Promise<DeliveryReceipt> {
     sessionId = this.resolveSessionIdentity(sessionId)
+    if (isRealtimeHub(sessionId) && (input.source.kind !== 'user' || !input.source.realtime)) {
+      return Promise.reject(new RealtimeAdmissionError(403))
+    }
     if (input.source.kind === 'user' && hasRealtimeFlags(input.source)) {
       if (!realtimeDestination(this.sessionStates[sessionId], sessionId, this.projectId)
         || this.isManagedConversation(sessionId)) return Promise.reject(new RealtimeAdmissionError(403))
@@ -1359,6 +1504,7 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
       const realtime = input.source.kind === 'user' && hasRealtimeFlags(input.source)
       const checkRealtime = () => {
         assertRealtimeInput(sessionId, input)
+        this.checkHubModel(sessionId, input)
         if (personal || !realtimeDestination(this.sessionStates[sessionId], sessionId, this.projectId)
           || this.isManagedConversation(sessionId)) throw new RealtimeAdmissionError(403)
         if (input.source.kind === 'user' && input.source.realtimeTarget) {
@@ -1601,6 +1747,10 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
         if (realtime) {
           checkRealtime()
           if (!(session instanceof Session) || deliveryInput !== input) throw new RealtimeAdmissionError(403)
+          if (current?.realtimeHub) {
+            if (input.source.kind !== 'user' || input.source.realtimeModel !== inference.model) throw new RealtimeAdmissionError(409)
+            session.hubRows = () => this.hubRows()
+          }
         }
         // No await between cancelling an idle snapshot and mailbox dispatch:
         // the debounce timer could have fired during admission's durable writes.
@@ -1662,6 +1812,7 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
   }
 
   private assertChannelInput(sessionId: string, input: SessionInput): void {
+    if (isRealtimeHub(sessionId)) assertRealtimeInput(sessionId, input)
     if (!allowsTeamInput(this.sessionStates[sessionId], input)) throw new Error(TEAM_READ_ONLY)
     if (!sessionId.startsWith(PASSIVE_CHANNEL_PREFIX)) return
     if (!this.deps.conversationPolicies) throw new Error('Channel inbox is read-only without live BOT policy')
@@ -1909,7 +2060,7 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
   }
 
   private canFollowUp(state: SessionState): boolean {
-    return !!this.deps.projectId && isOwnerSession(state, this.deps.projectId)
+    return !state.realtimeHub && !!this.deps.projectId && isOwnerSession(state, this.deps.projectId)
       && !state.channelBoundary && !state.automaticWork && !this.isManagedConversation(state.sessionId)
   }
 
@@ -2019,6 +2170,7 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
   ): Promise<void> {
     sessionId = this.resolveSessionIdentity(sessionId)
     if (parent) parent = { ...parent, id: this.resolveSessionIdentity(parent.id), ...(parent.physicalId ? {physicalId: this.resolveSessionIdentity(parent.physicalId)} : {}) }
+    if (isRealtimeHub(sessionId) || parent && isRealtimeHub(parent.id)) throw new RealtimeAdmissionError(403)
     const release = this.acquireFolderAccess()
     try { await this.withStateCreation(sessionId, () => this.buildSessionWithAccess(sessionId, parent, stateFields)) }
     finally { release() }
@@ -2177,6 +2329,7 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
       automaticWork: stateFields?.automaticWork ? automaticWorkSessionSchema.parse(stateFields.automaticWork) : undefined,
       channelSource: parseChannelSource(stateFields?.channelSource, sessionId.startsWith(PASSIVE_CHANNEL_PREFIX) ? sessionId : undefined, this.deps.projectId),
       ...topicFields,
+      ...(isRealtimeHub(sessionId) ? { realtimeHub: true as const } : {}),
       sessionKind: topicFields.sessionKind,
       mode: stateFields?.mode ?? agent.defaultMode ?? 'session',
       workPolicy,
@@ -2737,7 +2890,7 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
 
   private retirementProtected(state: SessionState): boolean {
     const id = state.sessionId
-    return !!(state.teamParentSessionId || state.retirement || this.historyConflict(id) || !/^web:chat-/.test(id) || state.channelBoundary
+    return !!(state.realtimeHub || state.teamParentSessionId || state.retirement || this.historyConflict(id) || !/^web:chat-/.test(id) || state.channelBoundary
       || state.automation || state.statePersistence || state.initiativeId
       || state.mode && state.mode !== 'session' || state.recovery
       || ['pending', 'running', 'waiting'].includes(state.executionStatus ?? '')
@@ -3306,7 +3459,7 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
   listSessions(options?: { activityCandidates?: boolean }): SessionSummary[] {
     // All other sessions produce the omitted, inactive default in a sparse
     // stages snapshot. Do not project their metadata or copy reply arrays.
-    return Object.values(this.sessionStates).filter(s => !s.retirement && (!options?.activityCandidates
+    return Object.values(this.sessionStates).filter(s => !s.realtimeHub && !s.retirement && (!options?.activityCandidates
       || s.recovery || this.getActiveSession(s.sessionId) || this.isWaitingForCall(s.sessionId) || this.inputs.get(s.sessionId))).map(sessionSummary)
   }
 
@@ -3791,6 +3944,7 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
     if (this.deps.projectId && address && address.projectId !== this.deps.projectId) throw new Error('Bot session project mismatch')
     const existing = this.sessionStates[sessionId]
     if (existing) return existing
+    if (isRealtimeHub(sessionId)) throw new RealtimeAdmissionError(403)
     if (isWorkExecutorId(sessionId)) throw new Error('Only Work dispatch can create an automatic executor')
     if (await this.store.readArchivedState?.(sessionId)) throw new Error('Archived execution cannot be resumed')
 
