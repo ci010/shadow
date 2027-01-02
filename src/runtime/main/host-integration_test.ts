@@ -361,8 +361,11 @@ test('real Main concurrently isolates Project folders, Home prompts, defaults, b
       await json(a + '/api/config', 'PATCH', withOrganizer)
       assert.equal((await organizerWorkflow())?.enabled, false)
       assert.equal((await json<{ automations: AutomationSummary[] }>(b + '/api/automations')).automations.find(job => job.id === 'system:work-organizer')!.enabled, true)
-      const organizerProfile = async () => (await json<{ profile: { frequency: { organizer: { registered: boolean; enabled: boolean } } } }>(a + '/api/automations/system%3Awork-organizer/profile')).profile.frequency.organizer
-      assert.equal((await organizerProfile()).registered, true)
+      const organizerProfile = async () => (await json<{ profile: { frequency: { organizer: { registered: boolean; enabled: boolean; blockedRuns: number; retryingRuns: number } } } }>(a + '/api/automations/system%3Awork-organizer/profile')).profile.frequency.organizer
+      const initialOrganizer = await organizerProfile()
+      assert.equal(initialOrganizer.registered, true)
+      assert.equal(initialOrganizer.blockedRuns, 0)
+      assert.equal(initialOrganizer.retryingRuns, 0)
       assert.equal((await organizerProfile()).enabled, false)
       await json(a + '/api/automations/system%3Awork-organizer', 'PATCH', { enabled: true })
       assert.equal((await organizerWorkflow())?.enabled, true)

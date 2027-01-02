@@ -43,6 +43,7 @@ import type { ProjectRuntime, ProjectRuntimeFactory, ProjectStartupMaintenance }
 import { StartupMaintenanceQueue } from './startup-maintenance.ts'
 import { reserveRemoteSessionWorkdirs, type StartupOwnershipStates } from '../../projects/session-ownership.ts'
 import { OtelStore } from '../../otel/store.ts'
+import { startHostMetrics } from '../../otel/host-metrics.ts'
 import { initializeNodeTelemetry } from '../../otel/runtime.ts'
 import { otelPlugin } from '../../otel/routes.ts'
 import { RealtimeHub, registerRealtimeRoute, REALTIME_SOCKET_PATH } from '../../realtime/hub.ts'
@@ -143,8 +144,14 @@ export async function startProjectHost(
   try { hostTelemetry = initializeNodeTelemetry(hostOtelStore, { serviceName: 'shadow-host' }) }
   catch (error) { hostOtelStore.close(); throw error }
   let telemetryClosed: Promise<void> | undefined
-  const closeTelemetry = () => telemetryClosed ??= hostTelemetry.shutdown().finally(() => hostOtelStore.close())
+  let stopMetrics: (() => void) | undefined
+  const closeTelemetry = () => {
+    stopMetrics?.()
+    stopMetrics = undefined
+    return telemetryClosed ??= hostTelemetry.shutdown().finally(() => hostOtelStore.close())
+  }
   cleanup.push(closeTelemetry)
+  stopMetrics = startHostMetrics(hostOtelStore)
   const clientAddresses = new GatewayClientAddressRegistry()
   const launchCredential = resolveLaunchCredential(options.gateway?.launchCredential, process.env.GATEWAY_LAUNCH_CREDENTIAL, process.env.WINDOWS_USE_LAUNCH_TOKEN)
   const deletions = new Set<string>()

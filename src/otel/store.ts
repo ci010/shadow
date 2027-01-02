@@ -4,6 +4,8 @@ import { dirname } from 'node:path'
 import { transaction } from '../utils/sqlite.ts'
 import type { SessionTraceResponse, SessionTraceSpan } from './session-trace.ts'
 
+export const HOST_SAMPLE_SCOPE = Object.freeze({ name: 'shadow.host.runtime', version: '1' })
+
 const EXECUTION_SPAN_NAMES_SQL =
   "'session.processMessage', 'agent.loop', 'agent.chat', 'agent.tool', 'session.follow_up.decision'"
 
@@ -287,6 +289,14 @@ export class OtelStore {
       }
     })
     return count
+  }
+
+  /** Only expire our reserved host series; never prune unrelated OTLP data. */
+  pruneHostSamples(beforeMs: number): void {
+    this.db.prepare(`DELETE FROM otel_metrics WHERE id IN (
+      SELECT id FROM otel_metrics WHERE time < ? AND scope = ? AND name GLOB 'shadow.host.*'
+      ORDER BY time LIMIT 2048
+    )`).run(beforeMs, JSON.stringify(HOST_SAMPLE_SCOPE))
   }
 
   // ── Query ───────────────────────────────────────────────────────────────

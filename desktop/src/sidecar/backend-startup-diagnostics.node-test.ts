@@ -23,6 +23,7 @@ test('startup errors retain diagnostic codes and source frames without sensitive
 
 test('channel, agent and session startup substages retain timings without exposing project identity', () => {
   const phases = [
+    'process-ledger', 'user-actions', 'layerfs-contracts', 'knowledge-init', 'temp-cleanup', 'heartbeat',
     'channels-init', 'bot-discovery', 'bot-wakes',
     'agent-mcp', 'agent-skills', 'agent-types', 'agent-watchers', 'agent-sessions',
     'session-load', 'session-migrate', 'session-lineage', 'session-task-history', 'session-reports', 'session-recovery',

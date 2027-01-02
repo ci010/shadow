@@ -111,7 +111,38 @@ prepends. The first read has no seek directory, but the filesystem may be warm.
 checks navigation inventory, WS revision and delta costs using synthetic live
 dependencies, not renderer or network time.
 
+`pnpm exec node --import tsx scripts/benchmark-session-search.ts 2800 80 sqlite`
+compares deferred root session grep with and without reusable history overviews.
+It checks identical output, including pagination, a different regex, append and
+expiry. Time gaps between queries are simulated. Use `jsonl` for the uncached
+fallback. The SQLite optimization rechecks versions and authorizations; it is
+not a full-text index. A first scan still reads all matching candidate histories.
+
 Compare runs on the same machine and Node version. Timing is not a CI threshold.
+
+### Local runtime diagnostics
+
+For a gap between `folders` and `sessions`, compare the Project bootstrap markers
+`process-ledger`, `user-actions`, `layerfs-contracts`, `knowledge-init`,
+`temp-cleanup` and `heartbeat` in the desktop startup log. Times overlap between
+Projects; a long phase can include another task blocking the event loop.
+
+The Main `telemetry/host.db` records one batch of `shadow.host.*` gauges per
+minute, not one per Project. `window` (ms) is the actual interval; `uptime` is
+in seconds. `cpu_cores` is process CPU time / elapsed time (1 = one busy core).
+`rss`, `heap_used` and `external` are bytes. `event_loop.utilization` is a ratio;
+`event_loop.delay_p99` and `event_loop.delay_max` are sampled excess milliseconds
+above the 50 ms monitor period. `gc.duration` and `gc.count` cover observed GC
+in that interval. These series contain no user/session labels. Hourly bounded
+cleanup targets samples older than 14 days in the reserved `shadow.host.runtime`
+scope, not other OTLP series. Use `otel_metrics.data` → `asDouble` for values.
+
+For `v:sessions` root grep, a `session.search` span summarizes direct history
+reads (`history.reads`, `history.failed`, `history.slow`, `history.total_ms`,
+`history.max_ms`). Fast successful reads are not written as thousands of
+individual spans; failed, annotated and slow (≥50 ms) reads remain visible.
+Do not compare raw `session.getHistory` counts across this change or include
+those retained search outliers in ordinary conversation latency percentiles.
 
 ### Backend dependency metrics
 

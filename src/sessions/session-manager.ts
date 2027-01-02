@@ -553,7 +553,7 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
     try {
       const history = this.getActiveSession(context.sessionId)?.history ?? (await this.getHistory(context.sessionId)).messages
       // The caller's agreements and team are not active context in a derived session.
-      const snapshot = structuredClone(sanitizeToolPairs(sanitizeToolPairs(history)))
+      const snapshot = structuredClone(sanitizeToolPairs(history))
         .filter(message => message.role !== 'system' && !isSessionLocalSnapshot(message))
       snapshotLength = snapshot.length
       await this.store.appendMessages(SessionManager.currentPhysicalId(state),
@@ -844,6 +844,12 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
     if (deps.scope && deps.scope.projectId !== deps.projectId) {
       throw new Error('Session manager project scope mismatch')
     }
+    // A task/call consumes one assignment, not a mailbox. In particular a late
+    // completion must not become the first input of a pending retry.
+    deps.backgroundTasks?.bindCallbackEligibility?.(id => {
+      const state = this.sessionStates[id]
+      return state?.sessionId === id && (state.mode ?? 'session') === 'session' && !this.deleting.has(id)
+    })
     this.tasks = new TaskCoordinator({
       projectId: deps.projectId, store: deps.store, state: id => this.sessionStates[id],
       stopped: () => this.stopped, deleting: id => this.deleting.has(id),
@@ -1476,7 +1482,9 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
     }
     const delivery = admit()
     if (!(input.source.kind === 'event' && (input.source.type === 'work-notification-wake' || input.source.type === 'work-notification'))) {
-      void delivery.then(() => this.recoverWorkNotifications()).catch(error => console.warn(`[work-notifications] Recovery deferred: ${errMsg(error)}`))
+      // The caller owns admission failures; only recovery errors belong to Work.
+      void delivery.then(() => this.recoverWorkNotifications(), () => undefined)
+        .catch(error => console.warn(`[work-notifications] Recovery deferred: ${errMsg(error)}`))
     }
     return delivery
   }
@@ -3449,6 +3457,22 @@ export class SessionManager implements SessionReader, SessionDelivery, SessionAc
       || !Number.isSafeInteger(segment) || segment < 0 || segment > state.segmentIndex || this.historyConflict(sessionId)) return
     try { return await this.store.liveLogStamp?.(physicalSessionId(state, segment)) }
     catch { return undefined }
+  }
+
+  /** Only when unbounded logical history equals one durable physical read.
+   * Never substitute a log version for active, inherited or channel history. */
+  async searchHistoryVersion(state: SessionState, physicalId: string): Promise<string | undefined> {
+    const { sessionId: id, segmentIndex, physicalIdVersion } = state
+    if (!this.store.searchableLogVersions || id.startsWith(PASSIVE_CHANNEL_PREFIX)
+      || this.resolveSessionIdentity(id) !== id || this.resolveSessionIdentity(physicalId) !== physicalId) return
+    const eligible = () => this.sessionStates[id] === state && state.projectId === this.deps.projectId
+      && !this.sessions[id] && !this.deleting.has(id) && !state.retirement && !state.parent?.physicalId
+    if (!eligible() || hasTruncatedLegacyHistory(state) || physicalSessionId(state) !== physicalId) return
+    try {
+      const version = await this.store.displayLogVersion?.(physicalId)
+      if (version && eligible() && state.sessionId === id && state.segmentIndex === segmentIndex
+        && state.physicalIdVersion === physicalIdVersion) return version.stamp
+    } catch { /* An unavailable optimization must not block an ordinary history read. */ }
   }
 
   /** Read the first record of a physical session log (e.g. the start event). */

@@ -6,6 +6,7 @@ import {
 } from '@opentelemetry/sdk-trace-node'
 import { format } from 'node:util'
 import type { OtelStore, OtlpSpan } from './store.ts'
+import { HistorySearch } from './history-search.ts'
 import { createProjectScope, getProjectScope, type ProjectScope } from '../projects/scope.ts'
 
 export interface NodeTelemetryHandle {
@@ -106,6 +107,7 @@ export function initializeNodeTelemetry(
   if (!current) {
     const targets = new Map<ProjectScope | undefined, TelemetryTarget>()
     const owners = new WeakMap<object, TelemetryTarget>()
+    const searchReads = new WeakMap<object, HistorySearch>()
     const unbound = new WeakSet<ProjectScope>()
     const findTarget = (scope = getProjectScope()) => {
       if (scope?.closed) return undefined
@@ -122,6 +124,11 @@ export function initializeNodeTelemetry(
         const target = findTarget(getProjectScope(parentContext))
         if (!target) return
         owners.set(span, target)
+        if (span.name === 'session.getHistory') {
+          const parent = trace.getSpan(parentContext)
+          const batch = parent && owners.get(parent) === target && HistorySearch.forParent(parent)
+          if (batch) searchReads.set(span, batch)
+        }
         const { traceId, spanId } = span.spanContext()
         target.store.registerLiveSpan(traceId, spanId, () => spanSnapshot(span, false))
       },
@@ -131,6 +138,7 @@ export function initializeNodeTelemetry(
         if (!target?.active || target.scope?.closed) return
         const spanContext = span.spanContext()
         try {
+          if (searchReads.get(span)?.summarize(span)) return
           target.store.ingestTraces({
             resourceSpans: [{
               resource: {

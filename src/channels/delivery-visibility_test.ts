@@ -13,6 +13,10 @@ import { withTempWorkspace } from '../testing/workspace.ts'
 import { BotInstanceStore } from './bot-store.ts'
 import { ChannelManager } from './manager.ts'
 import { QQDeliveryError } from './qq-replies.ts'
+import { AbstractChannel } from './base.ts'
+import { MessageTool } from '../tools/message.ts'
+import { SessionTools, Tools } from '../tools/registry.ts'
+import { stampServiceOutput } from '../bots/service-output.ts'
 
 for (const Store of [JsonlSessionStore, SqliteSessionStore]) test(`QQ dispatch failures are scoped, durable Web receipts only (${Store.name})`, async () => {
   await withTempWorkspace(async workspace => {
@@ -76,7 +80,9 @@ for (const Store of [JsonlSessionStore, SqliteSessionStore]) test(`QQ dispatch f
   })
 })
 
-test('fresh cron progress and replies remain observable without BOT delivery or failure receipts', async () => {
+test('fresh automation tool pairs and replies remain observable without BOT delivery or failure receipts', async t => {
+  const errors: string[] = []
+  t.mock.method(console, 'error', (...args: unknown[]) => errors.push(args.join(' ')))
   await withTempWorkspace(async workspace => {
     const projectId = 'p', bus = new Bus()
     const manager = new ChannelManager(ConfigSchema.parse({ agent: { workspace } }), bus, {} as SessionManager,
@@ -90,21 +96,80 @@ test('fresh cron progress and replies remain observable without BOT delivery or 
     manager.deliver = msg => { attempted.push(msg.channel); return deliver(msg) }
     try {
       const cron = { channel: 'cron', chatId: 'run', content: 'internal' }
-      for (const event of ['tool_call', 'tool_result', 'response'] as const) {
-        bus.emit('message.outbound', { ...cron, event, done: event === 'response' })
+      for (const channel of ['cron', 'work-organizer']) {
+        if (channel === 'work-organizer') await manager.startAll(new Hono())
+        for (const event of ['tool_call', 'tool_result', 'response'] as const) {
+          bus.emit('message.outbound', { ...cron, channel, event, done: event === 'response' })
+        }
       }
-      await manager.startAll(new Hono())
       const address = { projectId, botInstanceId: 'missing', conversationId: 'run', platform: 'discord' }
       // Neither a conflicting address nor a missing source BOT is observer-only.
-      for (const channel of ['cron', 'discord']) {
+      const invalid = ['cron', 'work-organizer', 'discord', 'private-channel']
+      for (const channel of invalid) {
         bus.emit('message.outbound', { ...cron, channel, channelAddress: address, event: 'response', done: true })
       }
       await manager.stopAll()
-      assert.deepEqual(observed, ['cron', 'cron', 'cron', 'cron', 'discord'])
-      assert.deepEqual(attempted, ['cron', 'discord'])
-      assert.deepEqual(failed, ['cron', 'discord'])
+      assert.deepEqual(observed, ['cron', 'cron', 'cron', 'work-organizer', 'work-organizer', 'work-organizer', ...invalid])
+      assert.deepEqual(attempted, invalid)
+      assert.deepEqual(failed, invalid)
+      assert.equal(errors.length, invalid.length)
+      assert.match(errors[2], /channel=discord event=final cause=route-or-guard/)
+      assert.match(errors[3], /channel=other event=final cause=address-mismatch/)
+      assert.doesNotMatch(errors.join(' '), /private-channel|internal|missing|run/)
     } finally {
       await manager.stopAll(); bus.stopAll()
     }
+  })
+})
+
+test('admitted QQ peer input is projected once, not sent as bot output; the leased reply still sends once', async t => {
+  await withTempWorkspace(async workspace => {
+    const bus = new Bus(), projectId = 'p'
+    const store = new BotInstanceStore({ projectId, path: join(workspace, 'bots.json') })
+    const bot = store.create('qq', 'fixture', { enabled: true, appId: 'fixture', secret: 'fixture' })
+    const address = { projectId, botInstanceId: bot.id, platform: 'qq', conversationId: 'group:one' }
+    const id = channelSessionId(address)
+    const sent: OutboundMessage[] = [], projected: OutboundMessage[] = [], errors: string[] = []
+    class Adapter extends AbstractChannel {
+      readonly name = 'qq'
+      update = undefined
+      async start() { this.reportState('connected') }
+      async stop() { this.setAccepting(false) }
+      async send(message: OutboundMessage) { await this.assertDelivery(); sent.push(message); return 'receipt' }
+    }
+    const sessions = { getSessionState: (key: string) => key === id ? { sessionId: id, projectId } : null, listSessions: () => [] }
+    const manager = new ChannelManager(ConfigSchema.parse({ agent: { workspace } }), bus, sessions as unknown as SessionManager,
+      async () => assert.fail('no network input'), { projectId, instanceStore: store, factory: () => new Adapter(bus), serviceAssigned: () => true })
+    let admissions = 0
+    const tool = new MessageTool(bus, () => true, () => undefined, () => [], async (sessionId, input) => {
+      assert.equal(sessionId, id)
+      admissions++
+      return { status: 'accepted', sessionId, inputId: input.id }
+    })
+    bus.on('message.outbound', msg => { if (msg.sessionMessage) projected.push(msg) })
+    t.mock.method(console, 'error', (...args: unknown[]) => errors.push(args.join(' ')))
+    try {
+      await manager.init(); await manager.startAll(new Hono())
+      await tool.execute({ sessionId: id, content: 'peer-only' }, {
+        sessionId: 'web:source', physicalSessionId: 'source.0', channel: 'web', chatId: 'source', projectId,
+        senderId: 'fixture', messageId: 'cause', signal: new AbortController().signal,
+        tools: new SessionTools(new Tools(workspace), workspace),
+      })
+      assert.equal(admissions, 1)
+      assert.equal(projected.length, 1)
+      const peer = projected[0]
+      assert.equal(peer.boundary, undefined)
+      await assert.rejects(manager.deliver(peer), /lease required/, 'direct send cannot turn a projection into authority')
+      const reply = stampServiceOutput({ channel: 'qq', channelAddress: address, chatId: address.conversationId,
+        event: 'response', content: 'real reply', done: true }, () => {})
+      bus.emit('message.outbound', reply)
+      bus.emit('message.outbound', { ...peer, channelAddress: { ...address, projectId: 'other' } })
+      bus.emit('message.outbound', { ...peer, sessionMessage: undefined })
+      await manager.stopAll()
+      assert.deepEqual(sent, [reply])
+      assert.equal(errors.length, 2)
+      assert.match(errors[0], /event=peer-projection cause=address-mismatch/)
+      assert.match(errors[1], /event=progress cause=adapter-or-lease/)
+    } finally { await manager.stopAll(); bus.stopAll() }
   })
 })

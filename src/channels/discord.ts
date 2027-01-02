@@ -1,5 +1,5 @@
 import { passiveAttachmentReferences, type PassiveArrival } from './passive-contract.ts'
-import { ingressDispatchEvent, ingressErrorDetail, markIngressFailure } from './ingress-diagnostic.ts'
+import { ingressDispatchEvent, ingressErrorDetail, markDiscordReceiptFailure, markIngressFailure } from './ingress-diagnostic.ts'
 import type { DiscordHistoryScope, DiscordObservationProof, DiscordIngressResult } from './integration-contract.ts'
 import { InputProcessor, awaitInputSignal } from '../events/input-processor.ts'
 import type { InputProcessorPolicy } from '../events/input-processor-contract.ts'
@@ -203,7 +203,10 @@ export class DiscordChannel extends AbstractChannel {
   }
 
   inspectReceipt(chatId: string, signal: AbortSignal) {
-    return inspectDiscordReceipt((path, init) => this.api(path, init), chatId, signal)
+    return inspectDiscordReceipt((path, init) => this.api(path, init), chatId, signal).catch(error => {
+      markDiscordReceiptFailure(error)
+      throw error
+    })
   }
 
   inspectPassiveConversation(chatId: string, senderId: string, signal: AbortSignal) {
@@ -235,8 +238,15 @@ export class DiscordChannel extends AbstractChannel {
     for (let attempt = 0; ; attempt++) {
       const response = await super.request(input, { ...init, signal })
       if (response.status !== 429 || attempt >= 3 || !String(input).startsWith(`${DISCORD_API}/`)) return response
-      const rate = z.object({ retry_after: z.number().positive().max(60) }).parse(await response.json())
-      await delay(Math.ceil(rate.retry_after * 1000), undefined, { signal })
+      // A non-JSON 429 (e.g. from a proxy) can put response text in a
+      // SyntaxError. Fail closed without echoing it or guessing a retry delay.
+      const body: unknown = await response.json().catch(() => {
+        signal.throwIfAborted()
+        throw new Error('Invalid Discord rate limit response')
+      })
+      const rate = z.object({ retry_after: z.number().positive().max(60) }).safeParse(body)
+      if (!rate.success) throw new Error('Invalid Discord rate limit response')
+      await delay(Math.ceil(rate.data.retry_after * 1000), undefined, { signal })
     }
   }
 

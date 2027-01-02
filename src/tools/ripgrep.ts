@@ -3,6 +3,7 @@ import { spawn as childSpawn } from 'node:child_process'
 import { stat as nodeStat } from 'node:fs/promises'
 import { Buffer } from 'node:buffer'
 import type { ExecutionContext } from './context.ts'
+import { HistorySearch } from '../otel/history-search.ts'
 import { isNotFoundError } from '../utils/runtime.ts'
 import { resolveAgentPath } from '../utils/paths.ts'
 import type { Tool, ToolParameters } from './tool.ts'
@@ -207,6 +208,11 @@ export class GrepTool implements Tool {
     args: Record<string, unknown>,
     context: ExecutionContext,
   ): Promise<string> {
+    const run = () => this.grep(args, context)
+    return args.path === 'v:sessions' || args.path === 'v:sessions/' ? HistorySearch.run(run) : run()
+  }
+
+  private async grep(args: Record<string, unknown>, context: ExecutionContext): Promise<string> {
     const pattern = String(args.pattern)
     const page = virtualPage(args)
 

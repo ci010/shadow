@@ -3,6 +3,8 @@ import { subscribeHub } from '../testing/live-socket.ts'
 import test from 'node:test'
 import { OrganizationController } from './organization-controller.ts'
 import { createProjectScope } from './scope.ts'
+import { withTempWorkspace } from '../testing/workspace.ts'
+import { WorkflowRuntime } from '../workflows/runtime.ts'
 
 test('independent organizer has no automatic admission, and disable/stop abort explicit full or delta work', async () => {
   const scope = createProjectScope('fixture')
@@ -281,4 +283,79 @@ test('organizer outer emergency deadline allows extended progress and respects e
     deadline.abort(new Error('deadline'))
     await assert.rejects(retry, /deadline/)
   } finally { await controller.stop(); scope.close() }
+})
+
+
+for (const replay of ['safe', 'confirm'] as const) test(`durable ${replay} lane: no repeated host collisions, no lost failure or follow-up`, async t => withTempWorkspace(async home => {
+  const status = replay === 'safe' ? 'retry' : 'blocked'
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_800_000_000_000 })
+  const warnings = t.mock.method(console, 'warn', () => {})
+  const info = t.mock.method(console, 'info', () => {})
+  const scope = createProjectScope('fixture')
+  const runtime = new WorkflowRuntime(home, 'fixture', { canUse: () => true, deliver: async () => { throw new Error('unexpected delivery') } })
+  let checks = 0, signals = 0, executions = 0
+  const controller = new OrganizationController({ scope, changed() {},
+    pendingWorkflow: () => runtime.pending('internal:work-organizer')[0],
+    hasDelta: async () => { checks++; return true },
+    organize: (mode, signal) => runtime.signalHost('work-organizer', { id: `private-${++signals}`, data: { mode } }, replay, signal),
+  })
+  runtime.bindHost('work-organizer', { current: () => controller.status().enabled, execute: async () => {
+    if (++executions === 1) throw new Error('private evidence')
+  } })
+  runtime.start()
+  const advance = async (seconds: number) => {
+    t.mock.timers.tick(seconds * 1000)
+    await new Promise<void>(resolve => setImmediate(resolve))
+  }
+  try {
+    controller.start()
+    await advance(120)
+    assert.equal(controller.status().lastAutomaticError, 'organization_execution_failed')
+    const pending = runtime.pending('internal:work-organizer')[0]
+    assert.equal(pending.status, status)
+    // Demonstrate the old automatic path: a fresh observation fails before execute.
+    await assert.rejects(runtime.signalHost('work-organizer', { id: 'another', data: {} }, 'safe'), /already pending/)
+    await advance(120)
+    for (let i = 0; i < 20; i++) await advance(60)
+    assert.deepEqual([checks, signals, executions], [1, 1, 1])
+    assert.equal(controller.status().lastAutomaticError, 'organization_execution_failed')
+    assert.equal(warnings.mock.calls.length, 1)
+    assert.deepEqual(info.mock.calls.map(c => c.arguments), [[`[organization] automatic delta deferred; workflow=${status}`]])
+    assert(!JSON.stringify(warnings.mock.calls.map(c => c.arguments)).includes('private'))
+    if (status === 'blocked') {
+      await runtime.drain()
+      assert.equal(executions, 1)
+      assert.throws(() => runtime.manage(pending.id, 'retry'), /acknowledgeReplay/)
+      runtime.manage(pending.id, 'retry', true)
+    }
+    await runtime.drain()
+    assert.equal(executions, 2)
+    await advance(60)
+    assert.deepEqual([checks, signals, executions], [2, 2, 3])
+    assert.equal(controller.status().lastAutomaticError, undefined)
+  } finally { await controller.stop(); await runtime.stop(); scope.close() }
+}))
+
+test('pending lane appearing during preflight blocks only its own project and cannot inject diagnostic text', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_800_000_000_000 })
+  const info = t.mock.method(console, 'info', () => {})
+  const scopes = [createProjectScope('first'), createProjectScope('second')]
+  const calls = [0, 0]
+  let pending: { status: string } | undefined
+  const controllers = scopes.map((scope, i) => new OrganizationController({ scope, changed() {},
+    pendingWorkflow: () => i === 0 ? pending : undefined,
+    hasDelta: async () => { if (!i) pending = { status: 'private' }; return true },
+    organize: async () => { calls[i]++ },
+  }))
+  try {
+    for (const controller of controllers) controller.start()
+    t.mock.timers.tick(120_000)
+    await new Promise<void>(resolve => setImmediate(resolve))
+    assert.deepEqual(calls, [0, 1])
+    assert.equal(controllers[0].status().lastAutomaticError, undefined)
+    assert.deepEqual(info.mock.calls.map(c => c.arguments), [['[organization] automatic delta deferred; workflow=active']])
+  } finally {
+    await Promise.all(controllers.map(controller => controller.stop()))
+    for (const scope of scopes) scope.close()
+  }
 })

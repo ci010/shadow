@@ -19,6 +19,10 @@ import type { SessionState, SessionStore } from './session-store.ts'
 
 const MAX_HISTORY = 2000
 
+export class PhysicalHistoryOwnershipError extends Error {
+  constructor() { super('Physical history does not belong to this Project session') }
+}
+
 /**
  * Strip the leading `<sender .../>` or `<event .../>` metadata tag that is
  * prepended to every inbound user message, returning just the human text.
@@ -162,7 +166,7 @@ export class SessionHistory {
       const owner = supplied ?? (typeof first?.sessionId === 'string' ? await this.readSessionState(first.sessionId) : null)
       const ownsSegment = (state: SessionState) => state.projectId === this.host.projectId && ownsPhysicalSegment(state, physicalId)
       if (!(owner ? ownsSegment(owner) : (await this.host.listHistoryStates()).some(ownsSegment))) {
-        throw new Error('Physical history does not belong to this Project session')
+        throw new PhysicalHistoryOwnershipError()
       }
     }
     if (physicalId) {

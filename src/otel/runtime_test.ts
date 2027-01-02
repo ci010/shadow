@@ -5,6 +5,7 @@ import { setImmediate } from 'node:timers/promises'
 import { SpanKind, SpanStatusCode, trace } from '@opentelemetry/api'
 import { withTempWorkspace } from '../testing/workspace.ts'
 import { activeSpan } from './tracing.ts'
+import { HistorySearch } from './history-search.ts'
 import { initializeNodeTelemetry } from './runtime.ts'
 import { OtelStore } from './store.ts'
 import { createProjectScope, getProjectScope } from '../projects/scope.ts'
@@ -495,4 +496,31 @@ test('administrative live spans stay out of diagnosis unless nested in same-sess
     await telemetry.shutdown()
     store.close()
   }
+})
+
+test('session search summarizes only its own direct fast reads; errors and slow reads stay visible', async () => {
+  const store = new OtelStore(':memory:')
+  const telemetry = initializeNodeTelemetry(store)
+  try {
+    await HistorySearch.run(async () => {
+      for (let i = 0; i < 100; i++) activeSpan('session.getHistory', () => {})
+      activeSpan('session.getHistory', () => {}, { startTime: Date.now() - 100 })
+      assert.throws(() => activeSpan('session.getHistory', () => { throw new Error('synthetic') }))
+      activeSpan('nested', () => activeSpan('session.getHistory', span => span.setAttribute('test', 'nested')))
+    })
+    activeSpan('session.getHistory', span => span.setAttribute('test', 'outside'))
+    const spans = store.querySpans() as StoredSpan[]
+    const batch = spans.find(x => x.name === 'session.search')!
+    const fields = new Map<string, number>(JSON.parse(batch.attributes).map((a: { key: string; value: { intValue: string } }) => [a.key, Number(a.value.intValue)]))
+    assert.equal(fields.get('history.reads'), 102)
+    assert.equal(fields.get('history.failed'), 1)
+    assert.ok(fields.get('history.slow')! >= 1)
+    const reads = spans.filter(x => x.name === 'session.getHistory')
+    assert.ok(reads.some(x => x.status_code === SpanStatusCode.ERROR && x.parent_span_id === batch.span_id))
+    assert.ok(reads.some(x => x.end_time - x.start_time >= 90 && x.parent_span_id === batch.span_id))
+    assert.equal(reads.filter(x => x.parent_span_id !== batch.span_id).length, 2)
+    assert.ok(reads.length < 10)
+    await assert.rejects(HistorySearch.run(async () => { throw new Error('private-query') }), /private-query/)
+    assert.doesNotMatch(JSON.stringify(store.querySpans()), /private-query/)
+  } finally { await telemetry.shutdown(); store.close() }
 })

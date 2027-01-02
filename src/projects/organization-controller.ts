@@ -36,6 +36,8 @@ export class OrganizationController {
     scope: ProjectScope
     organize?(mode: 'full' | 'delta', signal: AbortSignal, automatic: boolean): Promise<void>
     hasDelta?(): Promise<boolean>
+    /** Project-local durable lane, including retries recovered after restart. */
+    pendingWorkflow?(): { status: string } | undefined
     preflight?(): { busy: number; cooling: number; hierarchyCooling?: boolean } | undefined
     idleMs?: number
     organizationStatus?(): { mode:'full'|'delta'; status:'running'|'completed'|'partial'; coveredCount:number; manifestCount:number; patches:number } | undefined
@@ -84,6 +86,21 @@ export class OrganizationController {
     this.timer.unref?.()
   }
   private idle = false
+  private deferred = false
+  private workflowOwnsAdmission(): boolean {
+    if (!this.deps.pendingWorkflow) return false
+    const run = this.deps.scope.run(this.deps.pendingWorkflow)
+    if (!run) { this.deferred = false; return false }
+    // A new observation cannot overtake this lane. Workflow owns retries and
+    // replay confirmation. Poll cheaply, preserving any actual failure until
+    // reconciliation succeeds; never clear the lane or submit a second ID.
+    if (!this.deferred) {
+      const reason = run.status === 'blocked' ? 'blocked' : run.status === 'retry' ? 'retry' : 'active'
+      console.info(`[organization] automatic delta deferred; workflow=${reason}`)
+      this.deferred = true
+    }
+    return true
+  }
   private async automatic(): Promise<void> {
     const epoch = this.enabledEpoch
     this.firstHint = this.lastHint = undefined
@@ -91,10 +108,10 @@ export class OrganizationController {
     let phase: 'check' | 'execute' = 'check'
     try {
       this.lastCheckedAt = new Date().toISOString()
-      if (this.stopped || !this.organizerEnabled) return
+      if (this.stopped || !this.organizerEnabled || this.workflowOwnsAdmission()) return
       const pending = await this.deps.scope.run(() => this.deps.hasDelta!())
-      if (this.stopped || !this.organizerEnabled || epoch !== this.enabledEpoch) return
-      this.lastAutomaticError = undefined
+      // A recovered or externally admitted run may have appeared during preflight.
+      if (this.stopped || !this.organizerEnabled || epoch !== this.enabledEpoch || this.workflowOwnsAdmission()) return
       if (pending) {
         // Recheck persisted leftovers on the short cadence, not twice now.
         phase = 'execute'
@@ -103,14 +120,17 @@ export class OrganizationController {
         const result = this.deps.preflight?.()
         this.idle = !!result && !result.busy && !result.cooling && !result.hierarchyCooling
       }
-      this.automaticFailures = this.retryAfter = 0
+      if (!this.stopped && this.organizerEnabled && epoch === this.enabledEpoch) {
+        this.lastAutomaticError = undefined
+        this.automaticFailures = this.retryAfter = 0
+      }
     } catch {
       if (!this.stopped && this.organizerEnabled && epoch === this.enabledEpoch) {
         // Never surface provider/error payloads: they may contain evidence or prompts.
         this.automaticFailures++
         this.retryAfter = Date.now() + Math.min(3_600_000, (this.deps.retryMs ?? 60_000) * 2 ** Math.min(7, this.automaticFailures))
         this.lastAutomaticError = phase === 'check' ? 'organization_delta_check_failed' : 'organization_execution_failed'
-        console.warn(`[organization] ${this.lastAutomaticError}; automatic delta will retry`)
+        console.warn(`[organization] ${this.lastAutomaticError}; automatic reconciliation scheduled`)
       }
     }
   }

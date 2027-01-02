@@ -5,6 +5,8 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { withTempWorkspace } from '../testing/workspace.ts'
 import { BUILTIN_SKILLS_DIR, getBuiltinSkills } from './builtins.ts'
+import { MaintenanceGate } from '../agent/learning/maintenance-gate.ts'
+import { SkillsManager } from './loader.ts'
 import { loadSingleSkill, scanSkillsDirectory } from './parse.ts'
 
 test('overlapping builtin scans share I/O, retry a failed listing and isolate mutable results', async t => {
@@ -80,5 +82,25 @@ test('workspace scan drains the failing batch without opening the next one', { t
       reader.mock.restore()
       syncBuiltinESMExports()
     }
+  })
+})
+
+test('bulk skill projections use a bounded visibility snapshot and reject a changed fence', async t => {
+  await withTempWorkspace(async root => {
+    const manager = new SkillsManager(root)
+    const entries = new Map(Array.from({ length: 100 }, (_, i) => {
+      const name = `item-${i}`
+      return [name, { dirPath: join(manager.loadPaths().workspaceDir, name), meta: { name, description: '' }, body: '', isLearned: false }] as const
+    }))
+    void manager.mutationGeneration
+    const status = t.mock.method(MaintenanceGate.prototype, 'status')
+    manager.replaceSkills(entries)
+    assert.equal(manager.skillNames().length, 100)
+    assert.ok(status.mock.callCount() <= 6)
+    const fence = t.mock.method(MaintenanceGate.prototype, 'assertView', () => { throw new Error('changed view') })
+    assert.throws(() => manager.replaceSkills(new Map()), /changed view/)
+    assert.throws(() => manager.availableSkills(), /changed view/)
+    fence.mock.restore()
+    assert.equal(manager.skillNames().length, 100)
   })
 })

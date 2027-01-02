@@ -56,7 +56,18 @@ interface Client {
   removeProject(projectId: string): void
 }
 type ProjectionRead = { mutation: number; value: ReturnType<typeof projectionBaseline> }
-interface JournalEntry { sequence: number; projectId?: string; key: string; frame: Buffer; conversationOnly: boolean }
+interface JournalEntry { sequence: number; projectId?: string; key: string; kind: RealtimeTopic['kind']; sessionId?: string; frame: Buffer; conversationOnly: boolean }
+
+type ConversationFailure = 'session_not_found' | 'session_segment_changed' | 'conversation_changed' | 'unavailable' | 'reader-failed'
+type DiagnosticDetail = ReturnType<ProjectionTiming['snapshot']> | { kind: ProjectionTopic['kind'] } | { cause: ConversationFailure }
+
+function conversationFailure(error: string): ConversationFailure {
+  switch (error) {
+    case 'session_not_found': case 'session_segment_changed': case 'conversation_changed': return error
+    case 'conversation_unavailable': return 'unavailable'
+    default: return 'reader-failed'
+  }
+}
 
 const inventoryKinds: readonly ProjectionTopic['kind'][] = ['nodes', 'folder-devices', 'io-runs']
 const slowSubscriptionMs = 2000
@@ -155,13 +166,13 @@ export class RealtimeHub {
   private readonly socketDiagnostics = new Map<string, number>()
   private diagnoseSocket(reason: 'projection-update-failed' | 'subscription-failed' | 'socket-error' | 'subscription-conversation-failed' | 'subscription-projection-failed' | 'subscription-slow-conversation' | 'subscription-slow-projection' | 'projection-batch-unstable'
     | 'subscription-conversation-oversized' | 'subscription-projection-oversized' | 'projection-update-oversized'
-    | 'generation-oversized' | 'publication-oversized' | 'control-frame-oversized', timing?: ProjectionTiming): void {
+    | 'generation-oversized' | 'publication-oversized' | 'control-frame-oversized', detail?: ProjectionTiming | { cause: ConversationFailure }): void {
     const now = Date.now()
     const previous = this.socketDiagnostics.get(reason)
     // Hub-wide suppression also bounds logging across a reconnect storm.
     if (previous !== undefined && now - previous < 30_000) return
     this.socketDiagnostics.set(reason, now)
-    if (timing) this.options.diagnostic(reason, timing.snapshot())
+    if (detail) this.options.diagnostic(reason, detail instanceof ProjectionTiming ? detail.snapshot() : detail)
     else this.options.diagnostic(reason)
   }
   private readonly options: Required<RealtimeHubOptions>
@@ -338,6 +349,11 @@ export class RealtimeHub {
           project.watermarks.set('session-stages', stamp)
           return []
         }
+        // Organizer presentation patches change neither execution stages nor
+        // IO runs. Keep the journal event for Work and conversation readers,
+        // without invalidating both in-flight projections on every patch.
+        const changes = (payload as { changes?: readonly RealtimeSessionChange[] }).changes
+        if (changes?.length === 1 && changes[0] === 'work') return []
         pushes.push('session-stages', 'io-runs')
         if (affectsSessionSummary(payload)) pushes.push('session-summary')
         break
@@ -387,7 +403,9 @@ export class RealtimeHub {
         ? { event: 'conversation_history_changed' } : { event: 'invalidate' } })
     }
     const conversationOnly = !!payload && typeof payload === 'object' && 'event' in payload && (payload.event === 'conversation_summary' || payload.event === 'conversation_history_changed')
-    this.journal.push({ sequence: this.sequence, projectId: topic.projectId, key, frame, conversationOnly })
+    const sessionId = topic.kind === 'sessions' ? (payload as { sessionId?: string }).sessionId : undefined
+    this.journal.push({ sequence: this.sequence, projectId: topic.projectId, key, kind: topic.kind,
+      sessionId: sessionId && sessionId.length <= 512 ? sessionId : undefined, frame, conversationOnly })
     this.journalBytes += frame.byteLength
     while (this.journal.length > this.options.journalCount || this.journalBytes > this.options.journalBytes) {
       const removed = this.journal.shift()!
@@ -583,7 +601,7 @@ export class RealtimeHub {
           // this topic with capped backoff instead of spinning or closing WS.
           projected.delete(key)
           dirty.delete(key)
-          this.options.diagnostic('projection-update-unstable')
+          this.options.diagnostic('projection-update-unstable', { kind: topic.kind })
           retryProjection(topic)
         } else if (!ended && active.has(key)) {
           this.diagnoseSocket('projection-update-failed')
@@ -731,7 +749,29 @@ export class RealtimeHub {
           if (topic.projectId && !this.projects.has(topic.projectId)) waiting.add(topic.projectId)
         }
         const opening = new Set<string>()
+        let conversationCut = this.sequence
         let conversationMutation = this.mutation
+        let readerFailed = false
+        // Use the same session fence across both awaits. A different session's
+        // activity or a telemetry row cannot invalidate this chat's snapshot.
+        const changedSince = (before: number, mutation: number, topic: RealtimeTopic) => {
+          // A project replacement or inventory transition need not journal an
+          // event in this Project. Fence those even during the first read.
+          if (Math.max(this.catalogMutation, this.inventoryMutation) > mutation) return true
+          if (topic.kind !== 'chat' || before < this.replayFloor) return true
+          const key = realtimeTopicKey(topic)
+          for (let i = this.journal.length - 1; i >= 0; i--) {
+            const event = this.journal[i]
+            if (event.sequence <= before) break
+            if (event.projectId !== topic.projectId) continue
+            if (event.kind === 'chat') {
+              if (event.key === key) return true
+            } else if (event.kind === 'sessions') {
+              if (!event.sessionId || event.sessionId === topic.sessionId) return true
+            } else if (event.kind !== 'logs' && event.kind !== 'spans') return true
+          }
+          return false
+        }
         // Only a known, starting Project waits for restoration. Rejected opens
         // still get their ordered error entry, without invoking a reader.
         const topics = 'conversations' in command && command.conversations?.filter(topic => !waiting.has(topic.projectId))
@@ -741,32 +781,44 @@ export class RealtimeHub {
           // A stable journal interval avoids publishing an async snapshot on
           // the wrong side of an append, rollover, or activity notification.
           for (let attempt = 0; attempt < 3; attempt++) {
-            const before = this.sequence
+            conversationCut = this.sequence
+            conversationMutation = this.mutation
             const reads = await Promise.all(topics.map(async topic => {
               const key = realtimeTopicKey(topic)
-              const project = desired.has(key) ? this.projects.get(topic.projectId) : undefined
+              const project = desired.has(key) && (!attempt || authorizeTopic(topic)) ? this.projects.get(topic.projectId) : undefined
               try {
                 const result = await project?.conversation?.(topic.sessionId)
                 return { topic, project, result: result ?? { error: 'conversation_unavailable' } }
-              } catch { return { topic, project, result: { error: 'conversation_unavailable' } } }
+              } catch { return { topic, project, failed: true, result: { error: 'conversation_unavailable' } } }
             }))
             if (ended) return
-            if (before < this.replayFloor || this.journal.some(event => event.sequence > before && topics.some(topic =>
-              event.key === realtimeTopicKey(topic) || event.key === realtimeTopicKey({ kind: 'sessions', projectId: topic.projectId })))) continue
-            ack.conversations = reads.map(({ topic, project, result }) => {
+            const changed = new Set(topics.filter(topic => changedSince(conversationCut, conversationMutation, topic)))
+            if (changed.size && attempt < 2) continue
+            ack.conversations = reads.map(({ topic, project, result, failed }) => {
+              if (changed.has(topic)) return { topic, error: 'conversation_changed' }
+              if (failed) readerFailed = true
               const key = realtimeTopicKey(topic)
               if (!project || project !== this.projects.get(topic.projectId) || !authorizeTopic(topic)) {
                 return { topic, error: 'conversation_unavailable' }
               }
-              if ('data' in result && result.data !== undefined) opening.add(key)
+              if ('data' in result && result.data !== undefined) {
+                // History resolves migration aliases. Heading identity is the
+                // canonical owner; the wire topic and its journal fence are
+                // exact, so never attach that snapshot to an alias stream.
+                const details = (result.data as { details?: { sessionId?: string; projectId?: string } } | null)?.details
+                if ((details?.sessionId !== undefined && details.sessionId !== topic.sessionId)
+                  || (details?.projectId !== undefined && details.projectId !== topic.projectId)) {
+                  desired.delete(key)
+                  ack.rejected.push(topic)
+                  return { topic, error: 'conversation_unavailable' }
+                }
+                opening.add(key)
+              }
               return { topic, ...result }
             })
             break
           }
-          ack.conversations ??= topics.map(topic => ({ topic, error: 'conversation_changed' }))
-          if (ack.conversations.some(entry => entry.error)) this.diagnoseSocket('subscription-conversation-failed')
           clearSubscriptionTimer()
-          conversationMutation = this.mutation
           updating = false
         }
         let unstableBatch = false
@@ -825,7 +877,8 @@ export class RealtimeHub {
         clearSubscriptionTimer()
         if (ended) return
         if (!unstableBatch && ack.projections?.some(entry => entry.error)) this.diagnoseSocket('subscription-projection-failed')
-        const recheck = this.options.deferProjectReady ? [...desired.values()].map(entry => entry.topic) : projectionTopics
+        const recheck = this.options.deferProjectReady ? [...desired.values()].map(entry => entry.topic)
+          : [...projectionTopics, ...(topics || []).filter(topic => desired.has(realtimeTopicKey(topic)))]
         for (const topic of recheck) {
           if (authorizeTopic(topic)) continue
           const key = realtimeTopicKey(topic)
@@ -835,10 +888,13 @@ export class RealtimeHub {
         }
         if (ack.projections) ack.projections = ack.projections.filter(entry => desired.has(realtimeTopicKey(entry.topic)))
         if (ack.conversations && conversationMutation !== this.mutation) {
-          ack.conversations = ack.conversations.map(({ topic }) => ({ topic, error: 'conversation_changed' }))
-          opening.clear()
+          ack.conversations = ack.conversations.map(entry => {
+            if (entry.error || !changedSince(conversationCut, conversationMutation, entry.topic)) return entry
+            opening.delete(realtimeTopicKey(entry.topic))
+            return { topic: entry.topic, error: 'conversation_changed' }
+          })
         }
-        if (this.options.deferProjectReady && ack.conversations) {
+        if (ack.conversations) {
           ack.conversations = ack.conversations.map(entry => desired.has(realtimeTopicKey(entry.topic))
             ? entry : { topic: entry.topic, error: 'conversation_unavailable' })
         }
@@ -887,6 +943,10 @@ export class RealtimeHub {
             entry.error = 'conversation_unavailable'
           } else entry.data = { ...data, generation: read(topic.sessionId) ?? null }
         }
+        const failure = ack.conversations?.find(entry => entry.error)?.error
+        if (failure) this.diagnoseSocket('subscription-conversation-failed', {
+          cause: readerFailed ? 'reader-failed' : conversationFailure(failure),
+        })
         ack.cursor = this.cursor
         const reconcile = new Set(ack.added.map(({ topic }) => realtimeTopicKey(topic)))
         // Replay above may already occupy the outbound queue. Trim optional
@@ -962,7 +1022,7 @@ export interface RealtimeHubOptions {
   clientBytes?: number
   heartbeatMs?: number
   telemetryMs?: number
-  diagnostic?: (reason: string, timing?: ReturnType<ProjectionTiming['snapshot']>) => void
+  diagnostic?: (reason: string, detail?: DiagnosticDetail) => void
 }
 
 export { REALTIME_SOCKET_PATH } from './socket-ticket.ts'

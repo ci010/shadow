@@ -82,7 +82,6 @@ export async function loadSingleSkill(
   }
 
   const isLearned = learnedMeta !== undefined
-  console.debug(`[skills] Loaded skill "${meta.name}" from ${skillFilePath}`)
   return { meta, body, dirPath: skillDir, isLearned, learnedMeta }
 }
 

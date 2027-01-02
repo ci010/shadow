@@ -378,6 +378,9 @@ export interface SessionStore {
   hasChannelReceipt?(state: SessionState, inputId: string): boolean
   /** Read all raw records from a physical session log, in order. */
   readSessionLog(sessionId: string, options?: SessionLogReadOptions): AsyncIterable<Record<string, unknown>>
+  /** Opt in only when displayLogVersion is independent of file timestamps
+   * and a full catalog scan will not evict display directory lineages. */
+  readonly searchableLogVersions?: boolean
   /** Same lineage guarantees an append-only prefix. A stamp identifies one
    * exact read, never an authorization grant or a published client cursor. */
   displayLogVersion?(physicalId: string): Promise<{ stamp: string; lineage: string } | undefined>

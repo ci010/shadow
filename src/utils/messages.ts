@@ -18,28 +18,34 @@ export function sanitizeToolPairs(messages: ChatMessage[]): ChatMessage[] {
     }
   }
 
-  return messages.filter((msg) => {
-    if (msg.role === 'assistant' && msg.tool_calls?.length) {
-      const ok = msg.tool_calls.every((tc) => resultIds.has(tc.id))
-      if (!ok) {
-        console.warn(
-          `[session] Dropping incomplete tool_use (ids: ${msg.tool_calls.map((tc) => tc.id).join(', ')
-          })`,
-        )
-      }
-      return ok
+  let incomplete = 0, orphaned = 0
+  const filtered = messages.filter(msg => {
+    if (msg.role === 'assistant' && msg.tool_calls?.some(call => !resultIds.has(call.id))) {
+      incomplete++
+      return false
     }
-    if (msg.role === 'tool' && msg.tool_call_id) {
-      const ok = declaredIds.has(msg.tool_call_id)
-      if (!ok) {
-        console.warn(
-          `[session] Dropping orphaned tool_result (id: ${msg.tool_call_id})`,
-        )
-      }
-      return ok
+    if (msg.role === 'tool' && msg.tool_call_id && !declaredIds.has(msg.tool_call_id)) {
+      orphaned++
+      return false
     }
     return true
   })
+  if (incomplete && resultIds.size) {
+    // A partial parallel batch can already have results. The first pass knew
+    // about its declaration, but that declaration is no longer in the view.
+    declaredIds.clear()
+    for (const msg of filtered) {
+      if (msg.role === 'assistant' && msg.tool_calls) for (const call of msg.tool_calls) declaredIds.add(call.id)
+    }
+    let kept = 0
+    for (const msg of filtered) {
+      if (msg.role === 'tool' && msg.tool_call_id && !declaredIds.has(msg.tool_call_id)) orphaned++
+      else filtered[kept++] = msg
+    }
+    filtered.length = kept
+  }
+  if (incomplete || orphaned) console.warn(`[session] Filtered tool pairs: incomplete_batches=${incomplete} orphaned_results=${orphaned}`)
+  return filtered
 }
 
 /**

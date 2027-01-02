@@ -427,6 +427,29 @@ test('shutdown drains an accepted oversized callback including persistence and e
   assert.equal(await readFile(join(sessionOutputDirectory(f.home, 'web:target'), files[0]), 'utf8'), 'continue\n\n' + 'z'.repeat(100_000))
 })
 
+test('callback eligibility cannot be gained later or survive revocation during an output spill', async t => {
+  const f = await outputFixture(t)
+  const sessionId = 'qq:target'
+  let eligible = false
+  f.tasks.bindCallbackEligibility(id => id === sessionId && eligible)
+  const start = () => f.tasks.createDeferredTask({ kind: 'process', title: 'Result', sessionId, callback: { sessionId } })
+  const first = start()
+  eligible = true
+  first.complete('belongs to the first execution')
+  const second = start()
+  const result = 'exact stored result\n'.repeat(1000)
+  second.complete(result)
+  eligible = false
+  await f.tasks.stop()
+  assert.equal(f.deliveries.length, 0)
+  assert.equal(f.displays.length, 0)
+  assert((await f.tasks.getTaskOutput(first.taskId)).endsWith('belongs to the first execution'))
+  const dir = sessionOutputDirectory(f.home, sessionId)
+  const files = await readdir(dir)
+  assert.equal(files.length, 1)
+  assert.equal(await readFile(join(dir, files[0]), 'utf8'), result)
+})
+
 test('session deletion drains in-flight spills and late completions cannot recreate them', async t => {
   const f = await outputFixture(t)
   const sessionId = 'web:target'

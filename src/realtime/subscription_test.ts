@@ -6,6 +6,8 @@ import WebSocket, { type RawData } from 'ws'
 import { serveGateway } from '../gateway/server.ts'
 import { normalizeGatewayUpgradeRequest } from '../gateway/websocket.ts'
 import { RealtimeHub, registerRealtimeRoute } from './hub.ts'
+import { readConversationSnapshot } from '../sessions/conversation-snapshot.ts'
+import type { SessionManager } from '../sessions/session-manager.ts'
 import type { RealtimeTopic } from './protocol.ts'
 import { parseRealtimeSocketCommand, REALTIME_SUBSCRIBE_BYTES } from './subscription.ts'
 
@@ -155,7 +157,8 @@ test('upgrade tickets are single-use, origin-bound and revoked with their browse
 
 test('dirty projection churn degrades an active topic without dropping chat, then retries that topic', { timeout: 5000 }, async () => {
   const diagnostics: string[] = []
-  const hub = new RealtimeHub({ diagnostic: reason => diagnostics.push(reason) })
+  const details: unknown[] = []
+  const hub = new RealtimeHub({ diagnostic: (reason, detail) => { diagnostics.push(reason); details.push(detail) } })
   let churnBatch = false, churnActive = 0, id = 'initial'
   const publisher = hub.registerProject('main', undefined, undefined, undefined, () => {
     if (churnBatch) publisher.invalidateIo!('run') // same topic becomes dirty while batch is in progress
@@ -185,6 +188,7 @@ test('dirty projection churn degrades an active topic without dropping chat, the
     assert.equal(recovered.payload.event, 'snapshot')
     assert.deepEqual(recovered.payload.data, { runs: [{ id: 'only update' }] })
     assert.deepEqual(diagnostics, ['projection-update-unstable'])
+    assert.deepEqual(details, [{ kind: 'io-runs' }])
     // Refresh the already active projection, including its real dirty drain.
     id = 'after refresh'; churnBatch = true; subscribe(2)
     const ack = await receive()
@@ -528,5 +532,112 @@ test('readiness during async membership ACK restores only new authorized topics 
     assert.deepEqual(JSON.parse(socket.frames.shift()!).conversations[0].data, { ready: true })
     assert.deepEqual(socket.frames, [])
     assert.deepEqual(diagnostics, [])
+  } finally { hub.close() }
+})
+
+test('conversation open fences only affected chats through projection reads and rechecks authorization', async () => {
+  for (const mode of ['other', 'same', 'broad', 'revoked', 'hot', 'missing'] as const) {
+    const diagnostics: unknown[] = []
+    const hub = new RealtimeHub({ diagnostic: (...args) => diagnostics.push(args) })
+    const chat = { kind: 'chat', projectId: 'private-project', sessionId: 'private-session' } as const
+    const peer = { ...chat, sessionId: 'peer' }
+    let reads = 0, authorized = true
+    const publisher = hub.registerProject(chat.projectId, undefined, async id => {
+      reads++
+      if (mode === 'missing' && id === chat.sessionId) return { error: 'session_not_found' }
+      publisher.invalidateActivity(mode === 'hot' ? chat.sessionId : 'organizer')
+      return { data: { id } }
+    }, undefined, () => {
+      if (mode === 'revoked') authorized = false
+      if (mode === 'same') publisher.chat(chat.sessionId, 'private')
+      else publisher.invalidateSessions(mode === 'broad' ? undefined : 'organizer', undefined, ['work'])
+      return []
+    })
+    try {
+      const socket = new DiagnosticSocket()
+      hub.connectSocket(socket as unknown as WebSocket, topic => authorized || topic.kind !== 'chat' || topic.sessionId !== chat.sessionId)
+      socket.emit('message', Buffer.from(JSON.stringify({ type: 'openConversation', id: 1,
+        subscriptions: [chat, peer, { kind: 'folders', projectId: chat.projectId }].map(topic => ({ topic })), conversations: [chat, peer] })), false)
+      await flushDiagnostics()
+      const ack = JSON.parse(socket.frames[0])
+      assert.equal(reads, mode === 'hot' ? 6 : 2)
+      const error = mode === 'other' ? undefined : mode === 'revoked' ? 'conversation_unavailable'
+        : mode === 'missing' ? 'session_not_found' : 'conversation_changed'
+      assert.deepEqual(ack.conversations[0], error ? { topic: chat, error } : { topic: chat, data: { id: chat.sessionId } })
+      assert.deepEqual(ack.conversations[1], mode === 'broad' ? { topic: peer, error: 'conversation_changed' } : { topic: peer, data: { id: peer.sessionId } })
+      if (mode === 'revoked') assert.deepEqual(ack.rejected, [chat])
+      assert.deepEqual(diagnostics, error ? [['subscription-conversation-failed', { cause: mode === 'revoked' ? 'unavailable' : error }]] : [])
+    } finally { hub.close() }
+  }
+})
+
+test('first conversation await fences resources, cross-project inventory, catalog and replaced or revoked leases', async () => {
+  for (const mode of ['resource', 'inventory', 'catalog', 'replacement', 'revoked'] as const) {
+    const hub = new RealtimeHub({ diagnostic() {} })
+    const gate = Promise.withResolvers<void>()
+    let reads = 0, authorized = true
+    const reader = async () => {
+      const revision = ++reads
+      if (revision === 1) await gate.promise
+      return { data: { revision } }
+    }
+    const publisher = hub.registerProject('private-project', undefined, reader)
+    const other = hub.registerProject('other')
+    try {
+      const socket = new DiagnosticSocket()
+      hub.connectSocket(socket as unknown as WebSocket, () => authorized)
+      socket.subscribe(true)
+      assert.equal(reads, 1)
+      if (mode === 'resource') publisher.invalidateResource!('channels')
+      if (mode === 'inventory') other.invalidateResource!('folders')
+      if (mode === 'catalog') hub.invalidateProjects()
+      if (mode === 'replacement') {
+        publisher.close()
+        hub.registerProject('private-project', undefined, reader)
+      }
+      if (mode === 'revoked') { authorized = false; publisher.invalidateResource!('folders') }
+      gate.resolve()
+      await flushDiagnostics()
+      const ack = JSON.parse(socket.frames[0])
+      if (mode === 'revoked') {
+        assert.equal(reads, 1)
+        assert.equal(ack.conversations[0].error, 'conversation_unavailable')
+        assert.deepEqual(ack.added, [])
+        assert.equal(ack.rejected.length, 1)
+      } else assert.deepEqual(ack.conversations[0].data, { revision: 2 }, mode)
+    } finally { hub.close() }
+  }
+})
+
+test('logical snapshot resolving a migration alias cannot join the alias journal at a stale cursor', async () => {
+  const hub = new RealtimeHub({ diagnostic() {} })
+  const state = { sessionId: 'canonical', projectId: 'private-project', segmentIndex: 0 }
+  const manager = {
+    readSessionState: async () => state,
+    assertHistoricalFolderAccess: async () => {},
+    getHistory: async () => ({ messages: [], total: 0 }),
+    getCommandResults: async () => [],
+    getSessionDetails: async () => state,
+    getActiveSession: () => undefined,
+  } as unknown as SessionManager
+  let resolved = false
+  const publisher = hub.registerProject(state.projectId, undefined, async id => {
+    const result = await readConversationSnapshot(manager, id)
+    resolved = !!result.data
+    publisher.invalidateSessions(state.sessionId, undefined, ['history'])
+    return result
+  })
+  try {
+    const socket = new DiagnosticSocket()
+    hub.connectSocket(socket as unknown as WebSocket, () => true)
+    socket.subscribe(true)
+    await new Promise<void>(resolve => setImmediate(resolve))
+    assert.ok(resolved, 'history lookup itself can resolve a different logical owner')
+    const ack = JSON.parse(socket.frames[0])
+    assert.deepEqual(ack.added, [])
+    assert.equal(ack.rejected.length, 1)
+    assert.equal(ack.conversations[0].error, 'conversation_unavailable')
+    assert.equal(ack.conversations[0].data, undefined)
+    assert.deepEqual(publisher.activeChatSessions!(), [])
   } finally { hub.close() }
 })

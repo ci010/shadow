@@ -221,8 +221,14 @@ failure categories are exposed in organization status.
 A paused definition stays paused across restart; explicit organizer toggles from
 Workflows or Automations update the feature and the Workflow together. Inspect
 `v:stats/automations/system%3Awork-organizer` → `frequency.organizer` for registration,
-effective enablement, pending runs, check times, safe errors and the latest delta
-selection counts. These are current runtime facts, not historical model usage.
+effective enablement, pending runs (including `blockedRuns` and `retryingRuns`),
+check times, safe errors and the latest delta selection counts. These are current
+runtime facts, not historical model usage. While the Workflow owns a pending run,
+automatic delta checks do not submit a competing observation. A retry remains
+with the Workflow; a blocked run requires owner inspection in Workflows. Check
+prior effects before acknowledging replay or cancelling the interrupted run.
+Neither restarting nor toggling the organizer confirms replay. Unaddressed
+organizer progress stays on the internal bus, not the external BOT route.
 A missing preflight means there is no sample yet. At the 200-source snapshot
 limit, `rotations` counts eligible replacements (not commits); `atCapacity` counts
 sources still unable to fit. An incoming standalone chat or linked Work with
@@ -879,8 +885,10 @@ does not delete conversations or roll back side effects. Background completion
 callbacks are suppressed on explicit cancellation; `continuation` accepts the
 same `bg:` reference but does not change task/call or A2A delivery.
 It only annotates a **running** background task. Completion notification is
-automatic when a callback was registered; calling `continuation` after completion
-reports no change and never replays the callback, including while delivery is
+automatic for an eligible reusable session with a registered callback. One-shot
+`task`/`call` owners cannot receive another input: their background result stays
+in `v:bg` for its normal lifetime and is not forwarded to a parent or retry.
+Calling `continuation` after completion reports no change and never replays the callback, including while delivery is
 pending. Callback failures remain visible in the execution output; continuation
 is not a delivery retry command.
 

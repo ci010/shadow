@@ -71,6 +71,27 @@ test('display filters unfinished tool calls; continuation preserves the raw batc
   assert.equal(resumed.history.at(-1)?.tool_calls?.[0]?.id, 'unfinished')
 })
 
+test('a partial parallel batch never leaves a stray result in display; recovery retains the raw partial batch', async t => {
+  const { history, live, logs } = fixture()
+  const session = state('web:partial')
+  live.set(session.sessionId, session)
+  const log = [
+    { role: 'assistant', content: null, tool_calls: [{ id: 'complete' }] },
+    { role: 'tool', tool_call_id: 'complete', content: 'keep' },
+    { role: 'assistant', content: null, tool_calls: [{ id: 'private-done' }, { id: 'private-pending' }] },
+    { role: 'tool', tool_call_id: 'private-done', content: 'partial' },
+  ]
+  logs.set(physicalSessionId(session), log)
+  const warn = t.mock.method(console, 'warn', () => {})
+  const display = await history.getHistory(session.sessionId)
+  assert.deepEqual(display.messages.map(row => row.content), [null, 'keep'])
+  assert.equal(warn.mock.callCount(), 1)
+  assert.doesNotMatch(JSON.stringify(warn.mock.calls[0]!.arguments), /private/)
+  const resumed = await history.forActivation(session.sessionId, session, true, false)
+  assert.equal(resumed.history.length, 4)
+  assert.equal(resumed.history.at(-1)?.tool_call_id, 'private-done')
+})
+
 test('catalog merges all archive pages, prefers live children, and isolates summary arrays', async () => {
   const child = { ...state('child'), parentSessionId: 'parent', finalReplyTimes: ['first'] }
   const archive = Array.from({ length: 1000 }, (_, i) => state(`old-${i}`))

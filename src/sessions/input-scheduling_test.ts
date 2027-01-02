@@ -97,6 +97,7 @@ async function fixture(options: {
   storage?: 'jsonl' | 'sqlite'
   ephemeral?: boolean
   manager?: boolean
+  background?: boolean
   state?: Partial<SessionState>
   sleepInactivityMs?: number
   handoff?: HandoffManager
@@ -131,11 +132,15 @@ async function fixture(options: {
   const agentTypes = {
     resolve: () => ({ name: 'fixture', description: '', prompt: '', defaultMode: options.ephemeral ? 'task' : 'session' }),
   } as unknown as SessionManagerDeps['agentTypes']
-  const manager = options.manager ? new SessionManager({
+  const events = options.background ? new EventService(workspace, bus, (id, message) => manager!.deliver(id, message)) : undefined
+  await events?.start()
+  const background = events && new BackgroundTaskManager(bus, events, undefined, workspace)
+  const manager: SessionManager | undefined = options.manager ? new SessionManager({
     workspace, store, bus, provider, tools, handoffManager: handoff, workdirLookup: options.workdirLookup,
     ...(options.projectId ? { projectId: options.projectId, backgroundTasks: { listTasks: () => [] } } : {}),
     sleep: { inactivityMs: options.sleepInactivityMs ?? 15 * 60_000 },
     getLlmRuntimeConfig: () => llm,
+    ...(background ? { backgroundTasks: background } : {}),
     events: { emit: async (event: Record<string, any>) => { reports.push(event) } },
     context: {
       buildSystemPrompt: async (_context: unknown) => {
@@ -155,8 +160,10 @@ async function fixture(options: {
   )
   return {
     workspace, bus, facts, calls, provider, tools, store, state, session: session!, manager: manager!, agentTypes,
-    reports, ended, accepted, outbound, outboundMessages, preparations: () => preparations,
+    reports, ended, accepted, outbound, outboundMessages, background: background!, preparations: () => preparations,
     async close() {
+      await background?.stop()
+      await events?.stop()
       const active = manager
         ? manager.listActiveSessions().map(({ sessionId }) => manager.getActiveSession(sessionId)!)
         : [session!]
@@ -1838,7 +1845,56 @@ for (const outcome of ['content', 'empty', 'null', 'failure', 'cancel'] as const
   })
 }
 
-test('task executions reject message-tool admissions and subsequent direct events', async () => {
+for (const storage of ['jsonl', 'sqlite'] as const) test(`${storage}: one-shot background results never wake this task or its parent`, async () => {
+  const f = await fixture({ manager: true, ephemeral: true, background: true, storage,
+    state: { agentType: 'fixture', parentSessionId: 'test:parent' } })
+  const sessionId = f.state.sessionId
+  const emitted: string[] = []
+  f.bus.on('system.event', event => { if (event.source === 'background-task') emitted.push(event.id) })
+  try {
+    await f.manager.buildSession('test:parent', undefined, { mode: 'session', agentType: 'fixture' })
+    await f.manager.deliver(sessionId, input('assignment'))
+    await waitFor(() => f.calls.length === 1)
+    const start = () => f.background.createDeferredTask({ kind: 'process', title: 'fixture', sessionId,
+      callback: { sessionId, replyTo: { channel: 'qq', chatId: 'fixture' } } })
+    const early = start()
+    early.complete('still readable')
+    await waitFor(() => !f.background.hasRunningTasks)
+    const late = start()
+    assert.match(f.background.setContinuation(late.taskId, 'do not wake'), /Continuation not set/)
+    f.calls[0].resolve(done())
+    await waitFor(() => f.ended.length === 1)
+    late.fail('late error')
+    await waitFor(() => !f.background.hasRunningTasks)
+    assert.deepEqual(emitted, [])
+    assert.deepEqual(f.accepted, ['assignment'])
+    assert.equal(f.calls.length, 1)
+    assert.equal(f.outboundMessages.some(message => message.channel === 'qq'), false)
+    assert(f.background.listTasks().every(task => !task.callbackError))
+    assert.match(await f.background.getTaskOutput(early.taskId), /still readable/)
+    assert.match(await f.background.getTaskOutput(late.taskId), /late error/)
+  } finally { await f.close() }
+})
+
+test('durable session gets exactly one background completion and real recovery errors remain visible', async t => {
+  const f = await fixture({ manager: true, background: true, state: { agentType: 'fixture' } })
+  const sessionId = f.state.sessionId
+  const warn = t.mock.method(console, 'warn', () => {})
+  t.mock.method(f.manager, 'recoverWorkNotifications', async () => { throw new Error('fixture recovery failure') })
+  try {
+    const task = f.background.createDeferredTask({ kind: 'process', title: 'fixture', sessionId, callback: { sessionId } })
+    task.complete('durable completion')
+    task.complete('duplicate')
+    await waitFor(() => f.calls.length === 1)
+    assert.match(JSON.stringify(f.calls[0].messages), /durable completion/)
+    f.calls[0].resolve(done())
+    await waitFor(() => f.facts.length === 1 && !f.background.hasRunningTasks)
+    assert.equal(f.accepted.length, 1)
+    assert(warn.mock.calls.some(call => String(call.arguments[0]).includes('[work-notifications] Recovery deferred: fixture recovery failure')))
+  } finally { await f.close() }
+})
+
+test('task executions reject message-tool admissions and subsequent direct events', async t => {
   const f = await fixture({ manager: true, ephemeral: true, state: { agentType: 'fixture' } })
   try {
     assert.equal(f.manager.canReceiveSessionMessage(f.state.sessionId), false)
@@ -1850,7 +1906,9 @@ test('task executions reject message-tool admissions and subsequent direct event
     f.calls[0].resolve(done())
     await waitFor(() => f.ended.length === 1)
     assert.equal(f.manager.canReceiveSessionMessage(f.state.sessionId), false)
+    const warn = t.mock.method(console, 'warn', () => {})
     await assert.rejects(f.manager.deliver(f.state.sessionId, input('direct-event')), /does not accept subsequent inputs/)
+    assert(!warn.mock.calls.some(call => String(call.arguments[0]).includes('[work-notifications] Recovery deferred')))
     assert.equal(f.manager.canReceiveSessionMessage('test:ordinary'), true)
   } finally { await f.close() }
 })

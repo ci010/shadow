@@ -290,6 +290,7 @@ export class SqliteSessionStore implements SessionStore {
   private stmtDeleteState: ReturnType<Database['prepare']>
   private readonly writer: SqliteLogWriter
   private stmtLiveLogStamp: ReturnType<Database['prepare']>
+  readonly searchableLogVersions = true
   private readonly displayConnection = randomUUID()
   private stmtDisplayVersion: ReturnType<Database['prepare']>
   private stmtLogPage: ReturnType<Database['prepare']>

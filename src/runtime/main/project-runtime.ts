@@ -595,7 +595,7 @@ export async function createProjectRuntime(
   const commandHandler = new CommandHandlerManager()
   const localMainNodeId = () => mainCluster.getNodeInventory().nodes.find(node => node.role === 'main')?.nodeId ?? 'local'
   const processLedger = new ProcessLedger(projectStoragePath(workspace, 'state', 'process-ledger.v1.json'), localMainNodeId())
-  await processLedger.init()
+  await startup.measure('process-ledger', () => processLedger.init())
   const processManager = new ProcessManager({
     onSpawn: (managed, ownership) => {
       processLedger.recordStart({
@@ -614,7 +614,7 @@ export async function createProjectRuntime(
   })
   cleanup.push(() => processLedger.flush())
   const userActions = new ProjectActions(workspace, folderRegistry, processManager, dependencies.localExecutor !== false, remoteExecutor)
-  await userActions.init()
+  await startup.measure('user-actions', () => userActions.init())
   cleanup.push(() => userActions.shutdown())
   commandHandler.register(
     'userlink',
@@ -745,7 +745,7 @@ export async function createProjectRuntime(
     },
     requireAvailable: async (folder, signal) => { await layerFSMountAvailable(folder.mount, signal) },
   })
-  const { layerFSToolContracts } = await import('../../tools/layerfs.ts')
+  const { layerFSToolContracts } = await startup.measure('layerfs-contracts', () => import('../../tools/layerfs.ts'))
   loadable.set('layerfs', {
     contracts: layerFSToolContracts().map(contract => ({ ...contract, supportsRemoteWorkdir: true })),
     factory: async () => {
@@ -800,7 +800,7 @@ export async function createProjectRuntime(
 
   const skills = new SkillsManager(workspace)
   const knowledgeMaintenance = new KnowledgeMaintenanceService(workspace, skills)
-  await knowledgeMaintenance.init()
+  await startup.measure('knowledge-init', () => knowledgeMaintenance.init())
   cleanup.push(() => knowledgeMaintenance.stop())
   const importTool = new ImportTool(loadable, workspace, project.id, name => skills.getSkillDirectory(name), undefined, coordinator?.canImport, id => { const folder = folderRegistry.list().find(folder => folder.id === id); return folder?.kind === 'local' ? { id: folder.id, path: folder.path } : undefined })
   cleanup.push(() => importTool.shutdownBrowser())
@@ -810,7 +810,7 @@ export async function createProjectRuntime(
   registerDevelopmentRestart(importTool)
 
   // Purge stale tool-result temp files from previous runs
-  await cleanupTempFiles(workspace)
+  await startup.measure('temp-cleanup', () => cleanupTempFiles(workspace))
 
   // ── Heartbeat pulse ────────────────────────────────────────────
   const pulsePath = workspacePath(workspace, 'HEARTBEAT.pulse')
@@ -819,7 +819,7 @@ export async function createProjectRuntime(
       await nodeWriteFile(pulsePath, new Date().toISOString())
     } catch { /* ignore */ }
   }
-  await writePulse()
+  await startup.measure('heartbeat', writePulse)
   const pulseTimer = setInterval(writePulse, 60_000)
   cleanup.push(() => clearInterval(pulseTimer))
   bus.emit('app.lifecycle', { action: 'start' })
@@ -1286,6 +1286,7 @@ export async function createProjectRuntime(
   }
   const organizationController = new OrganizationController({
     scope, organize: (mode, signal, automatic) => workflows.signalHost('work-organizer', { id: randomUUID(), data: { mode, automatic } }, 'safe', signal),
+    pendingWorkflow: () => workflows.pending(organizerWorkflow)[0],
     hasDelta: async () => workOrganizer.hasDelta(await organizationTopics(), true), preflight: () => workOrganizer.lastPreflight(), organizationStatus: () => workOrganizer.status(),
     changed: () => realtime.invalidateResource?.('organization'),
   }, config.organization.enabled)
@@ -2087,9 +2088,11 @@ export async function createProjectRuntime(
   const automationProfiles = new AutomationProfileService(cronService, sessions, project.id, id => {
     if (id === 'system:work-organizer') {
       const { enabled, running, lastCheckedAt, nextAutomaticAt, lastAutomaticError } = organizationController.status()
+      const pending = workflows.pending(organizerWorkflow)
       return { kind: 'event', scope: 'current_runtime',
         organizer: { registered: organizerRegistered, enabled, running, lastCheckedAt, nextAutomaticAt, lastAutomaticError,
-          pendingRuns: workflows.pending(organizerWorkflow).length, preflight: workOrganizer.lastPreflight() },
+          pendingRuns: pending.length, blockedRuns: pending.filter(run => run.status === 'blocked').length,
+          retryingRuns: pending.filter(run => run.status === 'retry').length, preflight: workOrganizer.lastPreflight() },
         description: 'Current organizer status and last delta preflight are separate from historical model runs. Changes coalesce for two minutes (maximum ten); idle reconciliation every fifteen minutes, with backoff on failures.' }
     }
     if (id === WORK_DISPATCH_ID) {

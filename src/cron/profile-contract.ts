@@ -9,6 +9,7 @@ export interface AutomationFrequency {
   idleFallback?: { since: string; skipped: number; maxIntervalMs: number }
   organizer?: {
     registered: boolean; enabled: boolean; running: boolean; pendingRuns: number
+    blockedRuns?: number; retryingRuns?: number
     lastCheckedAt?: string; nextAutomaticAt?: string
     lastAutomaticError?: 'organization_delta_check_failed' | 'organization_execution_failed'
     preflight?: { candidates: number; eligible: number; unchanged: number; busy: number; cooling: number; atCapacity: number; rotations?: number; suppressedUpdates?: number; hierarchyPending: boolean }

@@ -143,6 +143,19 @@ caption was in an earlier segment. Older records need no conversion.
 A newer `context_reset` supersedes that optimization: previous bindings supply
 only original transport receipts, not authorized media or execution results.
 
+## Display and delivery diagnostics
+
+A peer message already admitted into a QQ session may emit a non-final user
+envelope for history observers. The envelope is not a BOT response or a grant
+to send. The dispatcher checks the addressed Project and canonical recipient;
+actual outbound replies still require their normal delivery lease. Discord
+receipt inspection failures preserve the ingress phase and report only fixed
+`discord_receipt:*` reason codes, never a returned HTTP body.
+
+If only some results of a parallel tool batch exist, the sanitized history view
+omits the incomplete declaration **and** results that no longer have a retained
+declaration. This does not edit the log or discard raw continuation input.
+
 ## Migration and internal boundaries
 
 See [BOT subscriptions](bots.md#external-input-subscriptions). Missing

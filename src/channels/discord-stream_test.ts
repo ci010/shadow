@@ -6,6 +6,41 @@ import {collectDiscordHistory} from './discord-stream.ts'
 import {ChannelMessageStream} from './message-stream.ts'
 import {DiscordChannel} from './discord.ts'
 import {Bus} from '../bus/bus.ts'
+import { ingressErrorDetail } from './ingress-diagnostic.ts'
+
+test('Discord receipt failures retain CREATE/UPDATE phases and never disclose response details', async t => {
+  const channel = new DiscordChannel(new Bus(), { token: 'synthetic' })
+  t.after(() => channel.stop())
+  const privateText = 'private-message signed-url token=secret'
+  const message = { id: '1', channel_id: '10', guild_id: '100', author: { id: '8' }, content: privateText }
+  const inspect = () => channel.inspectReceipt('10', new AbortController().signal)
+  channel.setPassiveCollector(async () => { await inspect(); throw new Error('unexpected receipt success') })
+  channel.setStreamCollector(async () => { await inspect() })
+  let respond: () => Response = () => new Response(privateText, { status: 403 })
+  t.mock.method(globalThis, 'fetch', async (input: string | URL) => String(input).endsWith('/users/@me')
+    ? Response.json({ id: '900', username: 'bot', bot: true }) : respond())
+  const fails = (event: 'MESSAGE_CREATE' | 'MESSAGE_UPDATE', reason: string) =>
+    assert.rejects(channel['handleDispatch'](event, message), error => {
+      const phase = event === 'MESSAGE_UPDATE' ? 'stream' : 'dispatch'
+      assert.equal(ingressErrorDetail(error), `phase=${phase} category=discord_receipt:${reason}`)
+      return true
+    })
+  await fails('MESSAGE_CREATE', 'http_403')
+  await fails('MESSAGE_UPDATE', 'http_403')
+  respond = () => Response.json({ id: '10', guild_id: '100', type: 12, name: privateText })
+  await fails('MESSAGE_UPDATE', 'unsupported_location')
+  respond = () => { throw new Error(privateText) }
+  await fails('MESSAGE_CREATE', 'request_failed')
+  respond = () => new Response(privateText, { status: 429 })
+  await fails('MESSAGE_UPDATE', 'invalid_rate_limit')
+  respond = () => Response.json({ retry_after: privateText }, { status: 429 })
+  await fails('MESSAGE_CREATE', 'invalid_rate_limit')
+  let attempts = 0
+  respond = () => { attempts++; return Response.json({ retry_after: 0.001 }, { status: 429 }) }
+  await fails('MESSAGE_UPDATE', 'http_429')
+  assert.equal(attempts, 4)
+})
+
 test('history pagination is bounded, deduped and separate from consumer; malformed pages rejected',async t=>{
  const home=mkdtempSync(join(process.cwd(),'.channel-history-test-'));t.after(()=>rmSync(home,{recursive:true,force:true}))
  const paths:string[]=[];let next=1

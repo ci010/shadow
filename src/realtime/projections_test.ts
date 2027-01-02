@@ -237,7 +237,7 @@ test('summary reads only for directory dependencies; other projection triggers r
       f.publisher.invalidateSessions('web:one', undefined, hints)
       await setImmediate()
     }
-    assert.deepEqual([summaries, stages, io], [2, 5, 5])
+    assert.deepEqual([summaries, stages, io], [2, 4, 4]) // Work-only patches have no stage or IO dependency.
     for (const hints of [['metadata'], ['history', 'activity'], ['background-tasks'], ['scheduled-tasks'],
       ['history', 'future' as RealtimeSessionChange], [], undefined] as const) {
       const before = summaries
@@ -247,7 +247,7 @@ test('summary reads only for directory dependencies; other projection triggers r
     }
     f.publisher.invalidateIntegrations!()
     await setImmediate()
-    assert.deepEqual([summaries, stages, io], [18, 12, 12])
+    assert.deepEqual([summaries, stages, io], [18, 11, 11])
     assert.equal(socket.frames.length, 0)
   } finally { f.hub.close() }
 })
@@ -557,4 +557,26 @@ test('crossing the inventory checkpoint stride boundary still hashes exactly the
     previous = projectionBaseline(data, previous)
     assert.equal(previous.revision, projectionRevision(data))
   }
+})
+
+test('organizer patch bursts cannot starve concurrent stage and IO updates', async () => {
+  const diagnostics: string[] = []
+  let reads = 0, revision = 0
+  const f = fixture(topic => {
+    reads++
+    if (revision && reads < 10) f.publisher.invalidateSessions('organizer', undefined, ['work'])
+    return topic.kind === 'io-runs' ? { runs: [{ id: 'run', revision }] } : { revision }
+  }, { diagnostic: reason => diagnostics.push(reason) })
+  try {
+    const socket = f.open()
+    socket.subscribe(1, [runs, { kind: 'session-stages', projectId: 'fixture' }])
+    await socket.frame()
+    revision++
+    f.publisher.invalidateSessions('target')
+    await setImmediate()
+    assert.deepEqual(diagnostics, [])
+    assert.equal(reads, 4)
+    assert.deepEqual(socket.frames.map(frame => frame.topic.kind).sort(), ['io-runs', 'session-stages'])
+    assert.equal(f.hub.stats.journalCount, 3)
+  } finally { f.hub.close() }
 })

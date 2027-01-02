@@ -56,6 +56,8 @@ interface BackgroundTaskRecord extends BackgroundTaskSummary {
   result?: string
   origin?: InputOrigin
   callback?: BackgroundTaskCallback
+  /** Never promote a one-shot execution's result into input for a later run. */
+  resultOnly: boolean
   outputDetached?: boolean
   /** Returns live output for a running task (e.g. partial stdout, session history). */
   observe?: () => Promise<string> | string
@@ -79,6 +81,12 @@ export class BackgroundTaskManager {
   private subscriptionId: string
   private stopped = false
   private callbacks = new Map<Promise<void>, string>()
+  private acceptsCallback: (sessionId: string) => boolean = () => true
+
+  /** Bound by the owning SessionManager; tool arguments cannot opt into delivery. */
+  bindCallbackEligibility(accepts: (sessionId: string) => boolean): void {
+    this.acceptsCallback = accepts
+  }
 
   constructor(
     private bus: Bus,
@@ -213,7 +221,9 @@ export class BackgroundTaskManager {
     if (this.stopped) throw new Error('BackgroundTaskManager is stopped')
     const taskId = crypto.randomUUID().replace(/-/g, '').slice(0, 16)
     const resolvers = Promise.withResolvers<string>()
+    const recipient = options.callback?.sessionId ?? options.sessionId
     const record: BackgroundTaskRecord = {
+      resultOnly: recipient !== undefined && !this.acceptsCallback(recipient),
       id: taskId,
       kind: options.kind,
       title: options.title,
@@ -370,6 +380,9 @@ export class BackgroundTaskManager {
     if (!active(task)) {
       return `Continuation not changed: ${backgroundExecutionId(taskId)} is already ${task.status}. No completion event was replayed. Read v:bg/${backgroundExecutionId(taskId)} for its result.`
     }
+    if (task.resultOnly) {
+      return `Continuation not set: this execution cannot receive completion events. Read v:bg/${backgroundExecutionId(taskId)} for its result.`
+    }
     if (!task.callback) {
       if (task.outputDetached) return `Error: task ${taskId} no longer has a callback session`
       if (!task.sessionId) return `Error: task ${taskId} has no callback session`
@@ -493,7 +506,9 @@ export class BackgroundTaskManager {
           `The full result/error remains available in memory at v:bg/${backgroundExecutionId(task.id)} while this runtime is alive.`)
     }
 
-    if (task.callback !== callback) return
+    // Preserve the owner result and any spill even when no wake is possible.
+    // Recheck after asynchronous output storage, before either notification.
+    if (task.callback !== callback || task.resultOnly || !this.acceptsCallback(callback.sessionId)) return
     const eventType = callback.eventType ?? 'background-task-complete'
 
     await this.events.emit({

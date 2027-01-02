@@ -125,7 +125,12 @@ export class SkillsManager {
   }
 
   replaceSkills(skills: Map<string, Skill>): void {
-    this.skills = new Map([...skills].filter(([, skill]) => this.acceptSkill(skill)))
+    // Fence one synchronous snapshot instead of reopening the journal per skill.
+    const revision = this.maintenance.visibilityRevision()
+    const hidden = this.maintenance.hiddenInView()
+    const accepted = new Map([...skills].filter(([, skill]) => this.acceptSkill(skill, hidden)))
+    this.maintenance.assertView(revision)
+    this.skills = accepted
     this.generation++
   }
 
@@ -170,8 +175,8 @@ export class SkillsManager {
       ? `skills/${within}/SKILL.md` : `skills/${skill.meta.name}/SKILL.md`
   }
 
-  private acceptSkill(skill: Skill): boolean {
-    if (this.maintenance.isHidden(this.documentPath(skill))) return false
+  private acceptSkill(skill: Skill, hidden = this.maintenance.hiddenInView()): boolean {
+    if (hidden(this.documentPath(skill))) return false
     const directory = resolve(skill.dirPath)
     if (!this.removedDirectories.has(directory)) return true
     // A watcher read started before deletion must not resurrect its stale body.
@@ -232,12 +237,14 @@ export class SkillsManager {
    */
   private allSkills(): Skill[] {
     this.synchronizeMaintenance()
+    const hidden = this.maintenance.hiddenInView()
     const merged = new Map<string, Skill>()
-    for (const [k, v] of this.builtins) if (!this.maintenance.isHidden(`skills/${k}/SKILL.md`)) merged.set(k, v)
+    for (const [k, v] of this.builtins) if (!hidden(`skills/${k}/SKILL.md`)) merged.set(k, v)
     for (const [k, v] of this.skills) {
-      if (this.maintenance.isHidden(this.documentPath(v))) merged.delete(k)
+      if (hidden(this.documentPath(v))) merged.delete(k)
       else merged.set(k, v)
     }
+    this.maintenance.assertView(this.visibility)
     return [...merged.values()]
   }
 

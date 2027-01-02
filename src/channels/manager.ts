@@ -36,6 +36,21 @@ import type { DiscordBinding, DiscordIntegrationTransport } from './integration-
 
 import type { ServiceDiscoveryStore } from './service-discovery.ts'
 
+// Only fixed routing categories: never log arbitrary channel names, addresses,
+// message text or exceptions (which may contain transport credentials).
+function deliveryDiagnostic(msg: OutboundMessage, projectId: string, error: unknown) {
+  const channel = isChannelId(msg.channel) || msg.channel === 'web' ? msg.channel : 'other'
+  const event = msg.event === 'tool_call' || msg.event === 'tool_result' ? msg.event
+    : msg.done ? 'final' : msg.sessionMessage ? 'peer-projection' : 'progress'
+  const address = msg.channelAddress
+  const cause = !address && channel !== 'web' ? 'missing-address'
+    : address && (address.projectId !== projectId || address.platform !== msg.channel || address.conversationId !== msg.chatId) ? 'address-mismatch'
+    : address?.legacySessionId ? 'legacy-address'
+    : error instanceof ChannelConnectionError ? 'connection'
+    : error instanceof YieldError ? 'route-or-guard' : 'adapter-or-lease'
+  return `channel=${channel} event=${event} cause=${cause}`
+}
+
 type ChannelFactory = (id: ChannelId, config: Config, instance?: BotInstance) => BaseChannel
 export interface ChannelManagerOptions {
   resolveInputReferences?: (references: unknown) => string
@@ -1157,11 +1172,24 @@ export class ChannelManager {
           this.running ? { signal } : undefined,
         )
         waiting = false
-        // Fresh automation runs publish progress and replies for bus observers.
-        // Their chatId is a run ID, not a recipient; result notifications are separate.
-        if (msg.channel === 'cron' && !msg.channelAddress) continue
+        // Fresh automation runs (including the system organizer) publish tool
+        // pairs and replies for bus observers. Their chatId is a run ID, not a
+        // recipient. Never discard an explicitly addressed delivery here.
+        if (!msg.channelAddress && (msg.channel === 'cron' || msg.channel === 'work-organizer')) continue
         if (this.options && msg.channel !== 'virtual') {
           try {
+            // MessageTool has already admitted this user envelope into the
+            // target inbox. Its bus projection isn't a QQ bot reply; history
+            // observers get the persisted append. Never mint a send lease for
+            // the sender or bypass validation for conflicting destinations.
+            const address = msg.channelAddress
+            if (msg.channel === 'qq' && msg.event === 'response' && msg.done === false
+              && msg.sessionMessage?.role === 'user' && !msg.boundary && !msg.finalAnswer
+              && address && address.conversationId === msg.chatId && this.resolveKey(msg.channel, address)) {
+              const id = channelSessionId(address)
+              const target = this.sessionManager.getSessionState(id)
+              if (target?.projectId === this.projectId && target?.sessionId === id) continue
+            }
             await this.deliver(msg)
             settleQQDelivery(msg)
           } catch (error) {
@@ -1170,7 +1198,7 @@ export class ChannelManager {
             const reason = safeDeliveryError ? error.message : 'source_bot_unavailable'
             console.error(safeDeliveryError
               ? `[channel-manager] ${reason}`
-              : '[channel-manager] Source bot delivery unavailable')
+              : `[channel-manager] Source bot delivery unavailable ${deliveryDiagnostic(msg, this.options.projectId, error)}`)
             if (msg.channel === 'qq' && (msg.event !== 'response' || !msg.done)) continue
             this.bus.emit('channel.delivery.failed', {
               projectId: this.options.projectId, channelAddress: msg.channelAddress,

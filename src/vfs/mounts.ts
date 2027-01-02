@@ -5,6 +5,7 @@ import { MaintenanceGate } from '../agent/learning/maintenance-gate.ts'
 import { readSessionEditPatch } from './session-edit-patch.ts'
 import { SELF_EDIT_PATCH_ROUTE } from '../sessions/file-change-path.ts'
 import { sessionEdits, sessionFiles } from './session-edits.ts'
+import { SessionSearchCache } from './session-search.ts'
 import { resultCall, sessionCallView, unknownCoordinate } from './session-coordinate.ts'
 import { listRemoteFolderSkillResources } from '../skills/remote-folder.ts'
 import { discoverFolderSkills, folderSkillsSummary, readFolderSkillResource, type FolderSkillScope } from '../skills/folder.ts'
@@ -30,6 +31,7 @@ import { renderSessionDirectory, sessionDirectory, sessionMetadata } from './ses
 import type { VirtualDirectory, VirtualDirectoryHandler } from './virtual-fs.ts'
 import { lstat, readdir, readFile, stat } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
+import { setImmediate } from 'node:timers/promises'
 import { isNotFoundError } from '../utils/runtime.ts'
 import type { A2aSessions } from '../a2a/sessions.ts'
 import { applyReplacement, WriteTool } from '../tools/filesystem.ts'
@@ -40,7 +42,7 @@ import { formatSessionHistory, shortPhysicalReference } from '../sessions/histor
 // ── Sessions ─────────────────────────────────────────────────────────────
 
 export function createSessionsHandler(
-  sessions: Pick<SessionManager, 'listSessions' | 'getSessionState' | 'getHistory'> & Partial<Pick<SessionManager, 'listHistorySessions' | 'readSessionState' | 'getFileChanges' | 'teamRoster'>>,
+  sessions: Pick<SessionManager, 'listSessions' | 'getSessionState' | 'getHistory'> & Partial<Pick<SessionManager, 'listHistorySessions' | 'readSessionState' | 'getFileChanges' | 'teamRoster' | 'searchHistoryVersion'>>,
   topics?: () => TopicService,
   remote?: Pick<A2aSessions, 'read' | 'entries' | 'canDiscover'>,
   overviews?: { lookup(actor: string, physical: string): { hit?: string; store(text: string): void } | undefined },
@@ -49,6 +51,7 @@ export function createSessionsHandler(
   list: VirtualFsListHandler
   directory: VirtualDirectoryHandler
 } {
+  const searchCache = new SessionSearchCache()
   const index = async (subpath: string, context: ExecutionContext): Promise<VirtualDirectory> => {
     if (subpath === 'team') {
       const members = sessions.teamRoster?.(context.sessionId, context.projectId) ?? []
@@ -96,6 +99,8 @@ export function createSessionsHandler(
     topics?.().assertActor(context.projectId, context.sessionId)
     context.signal.throwIfAborted()
     const requested = options?.subpath
+    const rootSearch = options?.deferContent && !requested
+    let yieldAt = performance.now() + 8
     // Patch bodies are available by exact self-scoped read only, never by listing or search.
     if (requested?.startsWith(SELF_EDIT_PATCH_ROUTE)) return []
     if (requested && /\/edits(?:\?|$)/.test(requested)) {
@@ -194,6 +199,13 @@ export function createSessionsHandler(
       }
       const name = s.sessionId + viewSuffix
       const loadContent = async () => {
+        // Most SQLite probes resolve synchronously. Let cancellation and other
+        // runtime work run between sessions even on an entirely warm scan.
+        if (rootSearch && performance.now() >= yieldAt) {
+          await setImmediate()
+          context.signal.throwIfAborted()
+          yieldAt = performance.now() + 8
+        }
         const state = await (sessions.readSessionState?.bind(sessions) ?? sessions.getSessionState.bind(sessions))(s.sessionId)
         context.signal.throwIfAborted()
         const parts = [s.sessionId]
@@ -203,15 +215,18 @@ export function createSessionsHandler(
         if (s.lastActivityAt) parts.push(`last=${s.lastActivityAt}`)
         parts.push(`segments=${s.segmentIndex + 1}`)
 
-        const { messages: history } = await sessions.getHistory(s.sessionId, {
-          maxMessages: Number.MAX_SAFE_INTEGER,
-        })
-        context.signal.throwIfAborted()
-        const historyText = formatSessionHistory(history, overview, state ? physicalSessionId(state) : undefined)
+        let historyText = rootSearch && state?.sessionId === s.sessionId && sessions.searchHistoryVersion
+          ? await searchCache.overview(sessions, state, context) : undefined
+        if (historyText === undefined) {
+          context.signal.throwIfAborted()
+          const { messages } = await sessions.getHistory(s.sessionId, { maxMessages: Number.MAX_SAFE_INTEGER })
+          context.signal.throwIfAborted()
+          historyText = formatSessionHistory(messages, overview, state ? physicalSessionId(state) : undefined)
+        }
         return parts.join('  ') + '\n' + sessionMetadata({ config: {}, ...s, ...state }, false).join('\n')
           + `\nchildren: v:sessions/${s.sessionId}/children\n\n` + historyText
       }
-      entries.push(options?.deferContent && !requested
+      entries.push(rootSearch
         ? { name, content: '', loadContent }
         : { name, content: await loadContent() })
     }
