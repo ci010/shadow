@@ -41,6 +41,7 @@ jobs:
           packages: platform-tools
       - run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
       - name: Install Linux renderer test dependencies
+        if: github.event_name == 'pull_request'
         run: |
           sudo apt-get update
           sudo apt-get install --yes xvfb xauth libgtk-3-0 libnss3 libasound2 libgbm1
@@ -49,10 +50,15 @@ jobs:
           target: mobile
       - run: pnpm mobile:sync
       - name: Run mobile tests with an actual virtual display
+        if: github.event_name == 'pull_request'
         run: xvfb-run --auto-servernum pnpm test:mobile
-      - name: Compile unsigned validation APK and device-test APK, run lint
+      - name: Build device-test APK and run Android unit tests
+        if: github.event_name == 'pull_request'
         working-directory: mobile/android
-        run: bash gradlew --no-daemon --build-cache :app:assembleRelease :app:assembleDebugAndroidTest :app:testDebugUnitTest :app:lintRelease :app:lintDirect
+        run: bash gradlew --no-daemon --build-cache :app:assembleDebugAndroidTest :app:testDebugUnitTest
+      - name: Compile unsigned validation APK and run lint
+        working-directory: mobile/android
+        run: bash gradlew --no-daemon --build-cache :app:assembleRelease :app:lintRelease :app:lintDirect
       - uses: actions/upload-artifact@v4
         with:
           name: android-unsigned-validation-apk
@@ -82,6 +88,7 @@ jobs:
           target: mobile
       - run: pnpm mobile:sync
       - run: pnpm test:mobile
+        if: github.event_name == 'pull_request'
       - name: Compile unsigned iOS simulator app (not device distribution)
         run: |
           xcodebuild -project mobile/ios/App/App.xcodeproj -scheme App \
