@@ -1,4 +1,5 @@
 import { Duplex } from 'node:stream'
+import type { Server } from 'node:http'
 import type { BiStream, Connection } from '@number0/iroh'
 import { privateAddress } from './endpoint.ts'
 
@@ -42,6 +43,30 @@ export class PhoneSocket extends Duplex {
     if (!this.ended) void this.stream.recv.stop(1n).catch(() => {})
     done(error)
   }
+}
+
+/** Node normally destroys an idle HTTP socket. On QUIC that sends RESET_STREAM,
+ * discarding even bytes already accepted by writeAll but not yet read by Android.
+ * Only gracefully end a completed, idle response; errors, shutdown and revocation
+ * still go directly through destroy(). No changes to the HTTP timeout policy. */
+export function installPhoneKeepAlive(server: Server) {
+  const idle = Symbol('idle')
+  const latest = new WeakMap<PhoneSocket, symbol>()
+  server.prependListener('request', (request, response) => {
+    const socket = request.socket
+    if (!(socket instanceof PhoneSocket)) return
+    // A pipelined request can start before the previous response finishes.
+    const current = Symbol()
+    latest.set(socket, current)
+    response.once('finish', () => {
+      if (request.complete && response.shouldKeepAlive && latest.get(socket) === current) latest.set(socket, idle)
+    })
+  })
+  server.on('timeout', socket => {
+    if (socket instanceof PhoneSocket && latest.get(socket) === idle && !socket.writableEnded) {
+      socket.end(() => socket.destroy())
+    } else socket.destroy()
+  })
 }
 
 // After a quick Android restart the incoming connection can report no selected

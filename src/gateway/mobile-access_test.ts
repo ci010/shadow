@@ -5,6 +5,8 @@ import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { AtomicMobileAuthorizationStore, type MobileAuthorizationStore } from './mobile-authorization-store.ts'
 import { Hono } from 'hono'
+import { createSummaryResponder } from '../sessions/summary-delta.ts'
+import { conditionalSessionJson } from '../sessions/conditional-json.ts'
 import { MobileAccess, mobileGatewayConfig } from './mobile-access.ts'
 import { GatewayClientAddressRegistry, registerGatewayRoutes, serveGateway } from './server.ts'
 
@@ -26,6 +28,9 @@ function fixture(store?: MobileAuthorizationStore) {
     app.get('/projects/default/api/sessions/:id/raw', c => c.html('<script>untrusted()</script>'))
     app.get('/projects/default/api/folders/:id/raw', c => c.body(new Uint8Array([1, 2, 3]), 200, { 'Content-Type': 'application/octet-stream' }))
     app.get('/api/redirect', c => c.redirect('https://external.test'))
+    const summary = createSummaryResponder()
+    app.get('/projects/:project/api/sessions/summary', c => summary(c, c.req.param('project'), { sessions: [] }))
+    app.get('/projects/:project/api/sessions/stages', c => conditionalSessionJson(c, c.req.param('project'), { stages: {} }))
     app.get('/local/v1/readiness', c => c.json({ ready: true }))
   }], { launchCredential: credential, clientAddresses: addresses, authorizeClient: request => access.authorizeMain(request) })
   const remote = access.createGateway(main)
@@ -112,6 +117,33 @@ test('mobile ingress rejects other origins, non-loopback upstreams, control rout
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"message":"hello"}',
   })
   assert.deepEqual(await result.json(), { authorized: true, body: { message: 'hello' } })
+})
+
+test('mobile gateway preserves scoped 304s for summary and stages without following redirects', async t => {
+  const f = fixture()
+  t.after(() => f.access.close())
+  const token = await f.login()
+  for (const name of ['summary?scope=navigation', 'stages']) {
+    let previous = ''
+    for (const project of ['default', '01234567-89ab-4cde-8123-123456789abc', 'new-slug']) {
+      const path = `/projects/${project}/api/sessions/${name}`
+      const first = await f.client(path, token, previous ? { headers: { 'If-None-Match': previous } } : {})
+      assert.equal(first.status, 200)
+      const etag = first.headers.get('ETag')
+      assert.ok(etag && etag !== previous)
+      previous = etag
+      const headers = { 'If-None-Match': etag }
+      const same = await f.client(path, token, { headers })
+      assert.equal(same.status, 304)
+      assert.equal(same.body, null)
+      assert.equal(same.headers.get('ETag'), etag)
+      assert.equal(same.headers.get('Access-Control-Allow-Origin'), nativeOrigin)
+      assert.match(same.headers.get('Access-Control-Expose-Headers')!, /ETag/i)
+      assert.equal(same.headers.get('Cache-Control'), 'no-store')
+      assert.equal((await f.client(path, undefined, { headers })).status, 401)
+    }
+  }
+  assert.equal((await f.client('/api/redirect', token)).status, 502)
 })
 
 test('resource tickets authorize only exact reads, expire and revoke with the parent session', async t => {

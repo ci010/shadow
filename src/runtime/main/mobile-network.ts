@@ -1,7 +1,8 @@
 import type { Connection } from '@number0/iroh'
 import { createAdaptorServer } from '@hono/node-server'
 import { gatewayWebSockets } from '../../gateway/websocket.ts'
-import { PhoneConnections } from '../../network/iroh/phone.ts'
+import { Server } from 'node:http'
+import { installPhoneKeepAlive, PhoneConnections } from '../../network/iroh/phone.ts'
 import type { MainIrohNetwork } from './iroh-network.ts'
 import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
@@ -65,6 +66,8 @@ export class MainMobileNetwork {
       // Never listen(): only authenticated QUIC stream objects enter this server.
       const app = access.createGateway(this.options.main, this.options.live)
       this.phoneServer = createAdaptorServer({ fetch: app.fetch, serverOptions: { maxHeaderSize: 32 * 1024 } })
+      if (!(this.phoneServer instanceof Server)) throw new Error('Phone ingress requires HTTP/1.1')
+      installPhoneKeepAlive(this.phoneServer)
       gatewayWebSockets(app).injectWebSocket(this.phoneServer)
       this.phone = access
     } catch {

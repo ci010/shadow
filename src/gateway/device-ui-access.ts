@@ -92,7 +92,10 @@ export class DeviceUiAccess {
         headers, signal: AbortSignal.any([c.req.raw.signal, session.controller.signal]),
       }))
       const response = await main.fetch(request)
-      if (response.status >= 300 && response.status < 400) { await response.body?.cancel(); return c.json({ error: 'redirect_not_allowed' }, 502) }
+      if (response.status >= 300 && response.status < 400 && response.status !== 304) {
+        await response.body?.cancel()
+        return c.json({ error: 'redirect_not_allowed' }, 502)
+      }
       const result = new Headers(response.headers)
       result.delete('set-cookie'); result.set('Cache-Control', 'no-store')
       return new Response(response.body, { status: response.status, headers: result })

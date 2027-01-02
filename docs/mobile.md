@@ -214,6 +214,12 @@ After pairing, the menu in the single phone header opens Main's existing project
 catalog and conversations. Projects show a unified chat list. To start in a
 registered workspace, choose **New conversation**, then the project and workspace.
 
+When a session list or activity snapshot is unchanged, Main passes through
+HTTP 304 and its validator so the client can reuse that project's snapshot.
+Redirects remain blocked. On the encrypted phone link, an idle HTTP connection
+finishes its QUIC send stream normally after a completed response so slow
+readers can drain buffered bytes. This does not extend the keep-alive timeout.
+
 The header title opens the retained editor views. Conversation actions belong to
 the focused conversation, while explorer files and project documents use the
 shared editor header. **Browse files** opens a dismissible sheet on phones rather

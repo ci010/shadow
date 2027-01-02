@@ -434,7 +434,8 @@ export class MobileAccess {
         headers, signal: AbortSignal.any([c.req.raw.signal, session.controller.signal]),
       }))
       const response = await main.fetch(request)
-      if (response.status >= 300 && response.status < 400) {
+      // 304 revalidates the client's exact snapshot, not a navigation.
+      if (response.status >= 300 && response.status < 400 && response.status !== 304) {
         await response.body?.cancel()
         return c.json({ error: 'mobile_redirect_not_allowed' }, 502)
       }
