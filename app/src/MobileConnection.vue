@@ -1,7 +1,10 @@
 <template>
   <section v-if="connected" class="mobile-connection" :aria-label="t('Main connection')">
     <details>
-      <summary>{{ t('Main connection') }}{{ session.resourceError.value ? t(' · File error') : '' }}</summary>
+      <summary>
+        {{ t('Main connection') }}{{ session.resourceError.value ? t(' · File error') : '' }}
+        <span v-if="showFallback && session.usingCellular?.value" class="fallback-active"> · {{ t('Mobile data fallback active') }}</span>
+      </summary>
       <div class="connection-content">
         <strong>{{ t('Connected to Main') }}</strong>
         <p v-if="session.path.value">{{ t('Encrypted connection') }} · Iroh · {{ phonePathLabel(session.path.value) }}</p>
@@ -9,6 +12,10 @@
         <p v-if="!session.path.value && session.origin.value.startsWith('http:')" role="alert">{{ t('LAN HTTP: connection is not encrypted. Use only a trusted network.') }}</p>
         <p>{{ t('Sessions and tasks run on Main, not this device.') }}</p>
         <MobileMainPicker :session="session" />
+        <template v-if="showFallback">
+          <label class="lan-consent"><input type="checkbox" :checked="session.cellularFallback.value" aria-describedby="fallback-hint" @change="changeFallback" />{{ fallbackLabel }}</label>
+          <p id="fallback-hint" class="hint">{{ fallbackHint }}</p>
+        </template>
         <MobileKeepAlive :session="session" />
         <template v-if="offline && session.credentials()?.target">
           <label class="lan-consent"><input type="checkbox" :checked="offline.enabled.value" @change="offline.setEnabled(($event.target as HTMLInputElement).checked)" />{{ t('Save recent chats and text drafts on this phone') }}</label>
@@ -30,7 +37,13 @@
     (session.view.value === 'paused' || session.view.value === 'loading')" class="mobile-resume">
     <div class="resume-header">Shadow</div>
     <div role="status"><span v-if="session.view.value === 'loading'">{{ t('Checking the secure connection…') }}</span></div>
-    <MobileMainPicker v-if="session.view.value === 'loading' && hasSaved" class="resume-picker" :session="session" />
+    <div v-if="session.view.value === 'loading' && hasSaved" class="resume-picker">
+      <MobileMainPicker :session="session" />
+      <template v-if="showFallback">
+        <label class="lan-consent"><input type="checkbox" :checked="session.cellularFallback.value" aria-describedby="fallback-hint" @change="changeFallback" />{{ fallbackLabel }}</label>
+        <p id="fallback-hint" class="hint">{{ fallbackHint }}</p>
+      </template>
+    </div>
     <div class="resume-footer" aria-hidden="true" />
   </main>
   <main v-else class="mobile-auth-shell">
@@ -57,6 +70,10 @@
       <template v-else-if="session.view.value !== 'choosing'">
         <p v-if="session.error.value" class="connection-error" role="alert">{{ session.error.value }}</p>
         <p v-else role="status">{{ session.view.value === 'paused' ? t('Live updates are paused while the app is in the background.') : t('Checking the secure connection…') }}</p>
+        <template v-if="showFallback">
+          <label class="lan-consent"><input type="checkbox" :checked="session.cellularFallback.value" aria-describedby="fallback-hint" @change="changeFallback" />{{ fallbackLabel }}</label>
+          <p id="fallback-hint" class="hint">{{ fallbackHint }}</p>
+        </template>
         <button v-if="offline?.enabled.value && session.offlineAllowed.value && session.view.value === 'error'" class="unlock-offline" :disabled="offline.unlocking.value" @click="offline.unlock()">{{ t('Unlock saved conversations') }}</button>
         <p v-if="offline?.unlockFailed.value && session.offlineAllowed.value" role="alert">{{ t('No recent copy available or unlock cancelled. Check your screen lock or reconnect.') }}</p>
         <div class="connection-actions">
@@ -91,6 +108,19 @@ const pairingText = ref('')
 const allowLanHttp = ref(false)
 const mainName = ref('')
 const hasSaved = computed(() => !!props.session.mains?.value.length)
+const showFallback = computed(() => {
+  const { session } = props
+  if (!session.supportsIroh || !session.cellularFallback || !session.currentMain?.value ||
+      !['connected', 'loading', 'error'].includes(session.view.value)) return false
+  // Authenticated route refreshes can add a relay while this panel stays mounted.
+  const saved = session.mains.value.find(main => main.id === session.currentMain.value)
+  return saved?.relay ?? !!session.credentials()?.target?.relayUrl
+})
+const fallbackLabel = computed(() => t('Use mobile data if Wi-Fi fails to connect'))
+const fallbackHint = computed(() => t('Applies to all Mains on this phone with a relay. Data charges may apply.'))
+function changeFallback(event: Event) {
+  props.session.setCellularFallback((event.target as HTMLInputElement).checked)
+}
 const disconnectLabel = computed(() => hasSaved.value ? t('Disconnect current Main and revoke access') : t('Disconnect'))
 watch(props.session.view, view => {
   if (view === 'pairing') return
@@ -148,6 +178,7 @@ label { font-size: 14px; font-weight: 600; }
 input, textarea { width: 100%; min-width: 0; min-height: 48px; padding: 10px 12px; border: 1px solid var(--c-border-soft); border-radius: var(--radius-control); background: var(--c-bg-input); color: var(--c-text); font: inherit; font-size: 16px; }
 .hint { font-size: 13px; margin: 0 0 10px; }
 .connection-error { color: var(--c-error); }
+.fallback-active { color: var(--c-warn); }
 .connection-actions { display: flex; flex-wrap: wrap; gap: 10px; }
 button, summary { min-height: 48px; padding: 12px 14px; border: 1px solid var(--c-border-soft); border-radius: var(--radius-control); background: var(--c-bg-card); color: var(--c-text); font: inherit; font-size: 14px; cursor: pointer; }
 button.primary { background: var(--c-primary-bg); border-color: var(--c-primary-bg); color: var(--c-text-on-primary); }

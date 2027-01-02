@@ -7,7 +7,7 @@ export interface IrohPairing { version: 2; target: PhoneTarget; code: string; ex
 export type PhonePath = 'direct' | 'relay' | 'connecting' | 'offline'
 export interface ShadowIroh {
   discover?(options: { endpointIds: string[] }): Promise<{ endpointIds: string[] }>
-  open(options: { target: PhoneTarget; create: boolean }): Promise<{ origin: string; peerId: string }>
+  open(options: { target: PhoneTarget; create: boolean; cellular?: boolean }): Promise<{ origin: string; peerId: string; cellular?: boolean }>
   update(options: { target: PhoneTarget }): Promise<void>
   close(): Promise<void>
   residency?(): Promise<{ active: boolean }>
@@ -15,6 +15,7 @@ export interface ShadowIroh {
   limitResidency?(options: { ms: number }): Promise<void>
   stopResidency?(): Promise<void>
   addListener?(name: 'residencyStopped', handler: () => void): Promise<{ remove(): Promise<void> }>
+  addListener?(name: 'cellularLost', handler: (event: { origin: string }) => void): Promise<{ remove(): Promise<void> }>
   status(): Promise<{ path: PhonePath; peerId?: string }>
 }
 export function phonePathLabel(path?: PhonePath) {

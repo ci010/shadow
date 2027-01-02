@@ -166,6 +166,15 @@ export function createMobileSession(store: CredentialStore, request: typeof fetc
   const currentMain = ref('')
   let adding = false
   let matching = false
+  const preference = 'shadow.mobile.iroh.cellularFallback'
+  const cellularFallback = ref(false)
+  if (bridge) {
+    try { cellularFallback.value = localStorage.getItem(preference) === 'on' } catch { /* Default off. */ }
+  }
+  const usingCellular = ref(false)
+  let pendingCellular = false
+  let nextCellular = false
+  let retryCellularAfter = 0
   const path = ref<PhonePath>()
   let routeTimer: ReturnType<typeof setTimeout> | undefined
   const view = ref<'loading' | 'choosing' | 'pairing' | 'connected' | 'paused' | 'error'>('loading')
@@ -204,7 +213,8 @@ export function createMobileSession(store: CredentialStore, request: typeof fetc
     return next
   }
   function closeBridge() {
-    if (bridge && path.value) void native(() => bridge.close())
+    if (bridge && path.value) void native(() => bridge.close()).catch(() => {})
+    usingCellular.value = pendingCellular = nextCellular = false
     path.value = undefined
   }
   function save(current: MobileCredentials, name?: string) {
@@ -214,15 +224,17 @@ export function createMobileSession(store: CredentialStore, request: typeof fetc
       if (old && old.accessToken !== current.accessToken) await cleanup?.removeOffline(old).catch(() => {})
     })
   }
-  async function openBridge(target: PhoneTarget, signal: AbortSignal, expectedPeer?: string) {
+  async function openBridge(target: PhoneTarget, signal: AbortSignal, expectedPeer?: string, cellular = false) {
     if (!bridge || !phoneTarget(target)) throw new Error()
     path.value = 'connecting'
     const result = await native(() => {
       signal.throwIfAborted()
-      return bridge.open({ target, create: expectedPeer === undefined })
+      return bridge.open({ target, create: expectedPeer === undefined, ...(cellular ? { cellular: true } : {}) })
     })
     signal.throwIfAborted()
     if (!loopbackOrigin(result.origin) || !phonePeer(result.peerId) || (expectedPeer && result.peerId !== expectedPeer)) throw new Error()
+    if (result.cellular && !cellular) throw new Error()
+    usingCellular.value = result.cellular === true
     origin.value = result.origin
     return result.peerId
   }
@@ -240,7 +252,10 @@ export function createMobileSession(store: CredentialStore, request: typeof fetc
     busy.value = false
   }
   function clearPicker() { filePicker = undefined; preserveChat.value = false }
-  function fail(message: string) { offlineAllowed.value = false; clearPicker(); error.value = message; view.value = 'error' }
+  function fail(message: string) {
+    if (usingCellular.value || pendingCellular) closeBridge()
+    offlineAllowed.value = false; clearPicker(); error.value = message; view.value = 'error'
+  }
   async function remove() {
     offlineAllowed.value = false
     const previous = credentials
@@ -268,13 +283,13 @@ export function createMobileSession(store: CredentialStore, request: typeof fetc
     await remove()
     if (id === generation) busy.value = false
   }
-  function begin() {
+  function begin(timeout = 15_000) {
     stop()
     const id = generation
     operation = new AbortController()
     busy.value = true
     error.value = ''
-    return { id, signal: AbortSignal.any([operation.signal, AbortSignal.timeout(15_000)]) }
+    return { id, signal: AbortSignal.any([operation.signal, AbortSignal.timeout(timeout)]) }
   }
   async function json(path: string, init: RequestInit, token?: string) {
     const headers = new Headers(init.headers)
@@ -316,9 +331,18 @@ export function createMobileSession(store: CredentialStore, request: typeof fetc
         const target: unknown = await response.json()
         signal.throwIfAborted()
         if (phoneTarget(target) && target.endpointId === pinned) {
+          if (usingCellular.value && !target.relayUrl) {
+            // Authenticated withdrawal takes effect even if secure storage fails.
+            current.target = target
+            closeBridge()
+            void save(current).catch(() => {})
+            void refresh()
+            return
+          }
           if (JSON.stringify(target) !== JSON.stringify(current.target)) {
             const next = { ...current, target }
             await save(next)
+            signal.throwIfAborted()
             current.target = target
           }
           await native(() => { signal.throwIfAborted(); return bridge.update({ target }) })
@@ -339,7 +363,13 @@ export function createMobileSession(store: CredentialStore, request: typeof fetc
     const sync = async () => {
       if (!credentials || session.aborted) return
       await syncRoute(credentials, AbortSignal.any([session, AbortSignal.timeout(10_000)]))
-      if (!session.aborted) scheduleSync()
+      if (session.aborted) return
+      if (!immediate && path.value === 'offline' && cellularFallback.value && credentials.target?.relayUrl && !filePicker) {
+        // Confirm an actual session failure before changing networks. A
+        // direct connection remains usable even when the relay is down.
+        preserveChat.value = true
+        void refresh()
+      } else scheduleSync()
     }
     if (immediate) void sync()
     else routeTimer = setTimeout(sync, 20_000)
@@ -365,14 +395,16 @@ export function createMobileSession(store: CredentialStore, request: typeof fetc
   async function refresh(ticketDenied = false, automatic = false, matchLan = false) {
     if (!active || disposed) return
     if (!credentials) { view.value = 'pairing'; return }
-    const { id, signal } = begin()
+    const fallback = automatic && nextCellular && cellularFallback.value && !!credentials.target?.relayUrl
+    nextCellular = false
+    const { id, signal } = begin(fallback ? 30_000 : 15_000)
     if (!automatic) { retryDelay = 1000; offlineAllowed.value = false; matching = matchLan }
     retrying.value = automatic
     let transient = false
     view.value = 'loading'
     try {
       if (credentials.target) {
-        if (matching && !filePicker && bridge && profiles.mains.value.length > 1) {
+        if (!fallback && matching && !filePicker && bridge && profiles.mains.value.length > 1) {
           const local = await profiles.local(bridge, currentMain.value)
           if (id !== generation) return
           if (!local) {
@@ -387,8 +419,11 @@ export function createMobileSession(store: CredentialStore, request: typeof fetc
         credentials.origin = ''
         credentials.appOrigin ??= await phoneAppOrigin(credentials.target)
         if (id !== generation) return
-        await openBridge(credentials.target, signal, credentials.peerId)
+        pendingCellular = fallback
+        if (fallback) retryCellularAfter = performance.now() + 60_000
+        await openBridge(credentials.target, signal, credentials.peerId, fallback)
         if (id !== generation) return
+        pendingCellular = false
         credentials.origin = origin.value
       }
       // Native open, identity checks, secure storage and protocol errors are
@@ -414,6 +449,7 @@ export function createMobileSession(store: CredentialStore, request: typeof fetc
       }
       if (credentials.target) {
         if (data.version !== 2) { unsupportedMain(); return }
+        retryCellularAfter = 0
         if (profiles.preferred() !== credentials.target.endpointId) {
           await save(credentials)
           if (id !== generation) return
@@ -429,7 +465,14 @@ export function createMobileSession(store: CredentialStore, request: typeof fetc
       if (id === generation) connected()
     } catch {
       if (id !== generation) return
+      if (fallback && (pendingCellular || usingCellular.value)) {
+        // A failed mobile path must not hold a metered network indefinitely.
+        closeBridge()
+        if (credentials?.target) credentials.origin = ''
+      }
       if (transient) {
+        nextCellular = !fallback && cellularFallback.value && !!credentials?.target?.relayUrl &&
+          !filePicker && performance.now() >= retryCellularAfter
         offlineAllowed.value = true
         path.value = 'offline'
         retryTimer = setTimeout(online, retryDelay)
@@ -444,6 +487,27 @@ export function createMobileSession(store: CredentialStore, request: typeof fetc
       if (id === generation) { busy.value = false; retrying.value = false }
     }
   }
+  function setCellularFallback(enabled: boolean) {
+    if (!active || disposed || !bridge || !credentials?.target?.relayUrl || enabled === cellularFallback.value) return
+    cellularFallback.value = enabled
+    try { localStorage.setItem(preference, enabled ? 'on' : 'off') } catch { /* Session only. */ }
+    if (!enabled) {
+      nextCellular = false
+      if (usingCellular.value || pendingCellular) {
+        closeBridge()
+        void refresh()
+      }
+    } else if (retryTimer !== undefined && !busy.value) {
+      nextCellular = !!credentials.origin
+      retryCellularAfter = 0
+      online()
+    }
+  }
+  const lostListener = bridge?.addListener?.('cellularLost', ({ origin: lost }) => {
+    if (disposed || !usingCellular.value || lost !== origin.value) return
+    closeBridge()
+    if (active && credentials?.target) void refresh()
+  }).catch(() => undefined)
   function canSwitch() {
     return active && !disposed && !confirmingOffline && !filePicker &&
       (!busy.value || view.value === 'loading' && !!credentials?.target)
@@ -458,6 +522,7 @@ export function createMobileSession(store: CredentialStore, request: typeof fetc
     origin.value = ''
     if (next) next.origin = ''
     credentials = next
+    retryCellularAfter = 0
     currentMain.value = next?.target?.endpointId ?? ''
     cleanup?.resetNavigation()
   }
@@ -601,7 +666,7 @@ export function createMobileSession(store: CredentialStore, request: typeof fetc
     active = value
     if (!value) {
       preserveChat.value = (!!credentials?.target || !!filePicker) && (view.value === 'connected' || preserveChat.value)
-      if (!credentials) closeBridge()
+      if (!credentials || pendingCellular || (usingCellular.value && view.value !== 'connected')) closeBridge()
       stop(); view.value = 'paused'
     }
     // Android opens a separate Activity to verify the device credential. Let
@@ -613,6 +678,7 @@ export function createMobileSession(store: CredentialStore, request: typeof fetc
   }
   return {
     mains: profiles.mains, currentMain, addMain, selectMain,
+    cellularFallback, usingCellular, setCellularFallback,
     view, origin, path, online, retrying, offlineAllowed, confirmOffline, supportsIroh: !!bridge, error, resourceError, busy, preserveChat, pair, load, refresh: () => refresh(), disconnect, setActive,
     beginFilePicker() {
       if (!active || disposed || view.value !== 'connected') return () => {}
@@ -644,7 +710,10 @@ export function createMobileSession(store: CredentialStore, request: typeof fetc
       if (!response.ok) throw new Error(t('Could not authorize this resource. Retry the connection to reload it.'))
       return response.json() as Promise<unknown>
     },
-    dispose() { disposed = true; clearPicker(); stop(); closeBridge(); credentials = undefined },
+    dispose() {
+      disposed = true; clearPicker(); stop(); closeBridge(); credentials = undefined
+      void lostListener?.then(handle => handle?.remove()).catch(() => {})
+    },
   }
 }
 export type MobileSession = ReturnType<typeof createMobileSession>

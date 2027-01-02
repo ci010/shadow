@@ -22,8 +22,11 @@ private const val CHUNK = 32 * 1024
 internal class IrohTunnel private constructor(
     private var endpoint: Endpoint,
     private val network: ConnectivityManager,
-    @Volatile private var target: IrohTarget
+    @Volatile private var target: IrohTarget,
+    private val cellular: Boolean
 ) {
+    val mainId get() = target.id
+    val relay get() = target.relay
     val peerId = endpoint.id().use { it.toBytes().toHexString() }
     private val listener = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
     val origin = "http://127.0.0.1:${listener.localPort}"
@@ -64,13 +67,14 @@ internal class IrohTunnel private constructor(
             builder.bind()
         }
 
-        suspend fun start(context: Context, target: IrohTarget, create: Boolean): IrohTunnel {
+        suspend fun start(context: Context, target: IrohTarget, create: Boolean, cellular: Boolean = false): IrohTunnel {
+            require(!cellular || (!create && target.relay != null && target.addresses.isEmpty()))
             IrohAndroid.installAndroidContext(context)
             // Parse the pinned key before creating a persistent identity.
             EndpointId.fromString(target.id).close()
             val endpoint = bind(target.relay) { IrohIdentity.load(context, create) }
             val tunnel = try {
-                IrohTunnel(endpoint, checkNotNull(context.getSystemService(ConnectivityManager::class.java)), target)
+                IrohTunnel(endpoint, checkNotNull(context.getSystemService(ConnectivityManager::class.java)), target, cellular)
             } catch (e: Throwable) {
                 endpoint.close()
                 throw e
@@ -91,6 +95,7 @@ internal class IrohTunnel private constructor(
     suspend fun update(next: IrohTarget) = relayLock.withLock {
         val old = target
         require(old.id == next.id)
+        require(!cellular || (next.addresses.isEmpty() && next.relay != null))
         installRelay(next.relay)
         target = next
         if (old.relay != next.relay) connection?.let { active ->
@@ -219,7 +224,7 @@ internal class IrohTunnel private constructor(
                 connection = null
                 val hint = target
                 val now = android.os.SystemClock.elapsedRealtime()
-                val found = if (now - lastDiscovery >= 2_000) {
+                val found = if (!cellular && now - lastDiscovery >= 2_000) {
                     lastDiscovery = now
                     runCatching { IrohDiscovery.lookup(network, hint.id) }.getOrNull()
                 } else null

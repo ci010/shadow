@@ -26,6 +26,8 @@ class ShadowIrohPlugin : Plugin() {
     private val worker = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val lock = Mutex()
     @Volatile private var tunnel: IrohTunnel? = null
+    @Volatile private var cellular: CellularTunnel? = null
+    private var cellularOrigin: String? = null
     @Volatile private var destroyed = false
 
     // Enqueue in bridge invocation order, but never execute native calls on the bridge thread.
@@ -60,6 +62,23 @@ class ShadowIrohPlugin : Plugin() {
     fun open(call: PluginCall) = submit(call) {
         val target = IrohTarget.parse(call.data.getJSONObject("target"))
         val create = call.data.get("create") as Boolean
+        val fallback = call.data.opt("cellular") == true
+        if (fallback) {
+            // A retry must follow a failed attempt to the same pinned Main.
+            // Never move first pairing, LAN-only invitations or arbitrary
+            // replacement relay URLs to the cellular worker.
+            val previous = checkNotNull(tunnel)
+            require(!create && target.relay != null && previous.mainId == target.id && previous.relay == target.relay)
+            if (resumed && CellularNetwork.eligible(context)) {
+                val peer = previous.peerId
+                stop()
+                if (resumed && !destroyed) {
+                    val result = tryCellular(target, peer)
+                    if (result != null) return@submit result
+                }
+            }
+        }
+        if (cellular != null) stop()
         val active = tunnel?.also { it.update(target) }
             ?: IrohTunnel.start(context.applicationContext, target, create).also { tunnel = it }
         JSObject().apply {
@@ -68,16 +87,54 @@ class ShadowIrohPlugin : Plugin() {
         }
     }
 
+    private suspend fun tryCellular(target: IrohTarget, expectedPeer: String): JSObject? {
+        lateinit var remote: CellularTunnel
+        remote = CellularTunnel(context.applicationContext) {
+            worker.launch {
+                lock.withLock {
+                    if (cellular === remote) {
+                        val origin = cellularOrigin
+                        stop()
+                        if (!destroyed && origin != null) notifyListeners("cellularLost", JSObject().put("origin", origin))
+                    }
+                }
+            }
+        }
+        try {
+            val opened = remote.open(target)
+            check(resumed && !destroyed && opened.getString("peerId") == expectedPeer)
+            val origin = checkNotNull(opened.getString("origin"))
+            cellular = remote
+            cellularOrigin = origin
+            return JSObject().apply {
+                put("peerId", expectedPeer)
+                put("origin", origin)
+                put("cellular", true)
+            }
+        } catch (_: Exception) {
+            withContext(NonCancellable) { remote.stop() }
+            currentCoroutineContext().ensureActive()
+            return null // No validated mobile data: restore the default path.
+        }
+    }
+
     @PluginMethod
     fun update(call: PluginCall) = submit(call) {
-        checkNotNull(tunnel).update(IrohTarget.parse(call.data.getJSONObject("target")))
+        val next = IrohTarget.parse(call.data.getJSONObject("target"))
+        cellular?.update(next) ?: checkNotNull(tunnel).update(next)
         null
     }
 
     @PluginMethod
     fun status(call: PluginCall) = submit(call) {
         JSObject().apply {
-            put("path", tunnel?.path() ?: "offline")
+            val remote = cellular?.status()
+            put("path", remote?.getString("path") ?: tunnel?.path() ?: "offline")
+            if (remote != null) {
+                put("cellular", true)
+                put("relayHealth", remote.getString("relayHealth"))
+                put("transportRebuilds", remote.getInt("transportRebuilds"))
+            }
             tunnel?.let {
                 put("peerId", it.peerId)
                 put("relayHealth", it.health.name)
@@ -95,14 +152,18 @@ class ShadowIrohPlugin : Plugin() {
 
     private suspend fun stop() {
         val current = tunnel
+        val remote = cellular
         tunnel = null
+        cellular = null
+        cellularOrigin = null
+        remote?.stop()
         current?.stop()
     }
 
     // Only the Android main thread changes the lease, including permission
     // results, notification actions and lifecycle callbacks. Never persist it.
     private val main = Handler(Looper.getMainLooper())
-    private var resumed = false
+    @Volatile private var resumed = false
     private var pending: PluginCall? = null
     private var granted = false
     private var monitor: Job? = null
@@ -111,7 +172,8 @@ class ShadowIrohPlugin : Plugin() {
     private val startTimeout = Runnable { cancelService() }
     private fun state() = JSObject().apply { put("active", IrohChatService.running(this@ShadowIrohPlugin)) }
     private fun duration(call: PluginCall) = ChatLimit(checkNotNull((call.data.opt("ms") as? Number)?.toString()?.toLongOrNull()))
-    internal fun canStart() = !destroyed && resumed && !activity.isFinishing && tunnel != null && pending != null && granted
+    private fun hasTunnel() = tunnel != null || cellular != null
+    internal fun canStart() = !destroyed && resumed && !activity.isFinishing && hasTunnel() && pending != null && granted
 
     @PluginMethod
     fun residency(call: PluginCall) {
@@ -121,7 +183,7 @@ class ShadowIrohPlugin : Plugin() {
     @PluginMethod
     fun startResidency(call: PluginCall) {
         main.post {
-            if (pending != null || limit != null || destroyed || !resumed || tunnel == null) {
+            if (pending != null || limit != null || destroyed || !resumed || !hasTunnel()) {
                 call.reject("Chat service unavailable.")
                 return@post
             }
@@ -158,7 +220,10 @@ class ShadowIrohPlugin : Plugin() {
         monitor = worker.launch {
             while (isActive) {
                 delay(15_000)
-                val offline = lock.withLock { tunnel?.path() == "offline" || tunnel == null }
+                val offline = lock.withLock {
+                    val path = runCatching { cellular?.status()?.getString("path") ?: tunnel?.path() }.getOrNull()
+                    path == null || path == "offline"
+                }
                 withContext(Dispatchers.Main) {
                     if (offline || !runCatching { IrohChatService.allowed(context) }.getOrDefault(false)) cancelService()
                 }
@@ -176,6 +241,18 @@ class ShadowIrohPlugin : Plugin() {
         pending = null
         if (call != null) call.reject("Chat service unavailable.")
         else if (notify && !destroyed) notifyListeners("residencyStopped", JSObject())
+        releaseBackgroundCellular()
+    }
+    // Never keep a metered network lease after leaving the app unless the
+    // user explicitly started the existing foreground chat service.
+    private fun releaseBackgroundCellular() {
+        if (resumed || IrohChatService.running(this)) return
+        val previous = cellular ?: return
+        worker.launch {
+            lock.withLock {
+                if (!resumed && previous === cellular) stop()
+            }
+        }
     }
     private fun cancelService(notify: Boolean = true) {
         if (limit != null || pending != null) IrohChatService.cancel(this, notify)
@@ -213,6 +290,7 @@ class ShadowIrohPlugin : Plugin() {
         if (pending != null) cancelService()
         limit?.background(SystemClock.elapsedRealtime())
         try { IrohChatService.reschedule(this) } catch (_: Exception) { cancelService() }
+        releaseBackgroundCellular()
         super.handleOnStop()
     }
     override fun handleOnStart() {

@@ -55,6 +55,30 @@ On LAN, look for **Direct** in the phone connection details or the Main phone li
 
 For remote use configure a [private Iroh relay](iroh.md#optional-self-hosted-relay) on Main. The phone uses only that private relay, not a default public service. Leave the paired app open while it can still reach Main: authenticated hints refresh on connection, resume and approximately every 20 seconds in the foreground. A phone already out of reach cannot learn a new relay until it reconnects. The private relay roster includes paired phone endpoint IDs, not workbench grants. Remote revocation can lag local revocation during a relay management outage. With a working private relay, an authenticated connection can still optimize to a direct network path. Check **Relay** on a network without direct connectivity to confirm forwarding. LAN testing alone is not proof of cellular reachability.
 
+**Optional mobile data fallback while on Wi-Fi.** For an encrypted Android
+pairing with a saved private relay, enable **Use mobile data if Wi-Fi fails to
+connect** under **Main connection** or on the connection screen. This phone-wide
+preference is off by default. It can incur mobile data charges, including chat
+and file transfers. Ordinary Android default-network use is unchanged.
+
+Shadow first tries the selected Main on the default network. If session
+verification fails transiently on Wi-Fi, a foreground retry can request a
+validated cellular network (up to six seconds). Only the private `:cellular`
+Iroh service is bound to that network, not the WebView, other apps or the whole
+phone. It uses the existing phone identity and the **same** pinned Main and
+private relay, without LAN discovery or saved LAN addresses. Iroh can negotiate
+a direct path via NAT traversal or carry traffic through the relay. **Mobile
+data fallback active** identifies the network separately from **Direct** or
+**Relay**. A working Wi-Fi relay connection does not need a cellular retry.
+
+No new cellular attempt is made for pairing, LAN-only targets, a denied grant
+or an unselected Main. VPNs, Data Saver, carrier restrictions or unavailable
+mobile data may prevent fallback. Failed fallback attempts back off for a
+minute while normal connection retries continue. Disabling the switch, changing
+Main, losing the network or leaving the app without the optional foreground
+chat service releases the fallback. Returning to the app checks the default
+network again. No chat submission is replayed.
+
 Android forwards default-network changes and foreground resumes to Iroh, even
 while a dial is pending. An unavailable relay alone never tears down a healthy
 direct connection. With an active network, the phone can rebuild its transport

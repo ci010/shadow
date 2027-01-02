@@ -131,6 +131,77 @@ function savedSession(t: TestContext) {
   return { session, home, work }
 }
 
+function fallbackSession(t: TestContext) {
+  const { session, home } = savedSession(t)
+  const cellularFallback = ref(false)
+  const target = reactive({ kind: 'iroh', endpointId: home.id, relayUrl: 'https://relay.example' })
+  return {
+    ...session, cellularFallback, usingCellular: ref(false), credentials: () => ({ target }),
+    setCellularFallback: t.mock.fn((enabled: boolean) => { cellularFallback.value = enabled }),
+  }
+}
+
+test('mobile data fallback remains actionable during loading, delayed resume and failure', async t => {
+  const session = fallbackSession(t)
+  session.busy.value = true
+  const view = mount(t, './MobileConnection.vue', { session })
+  const checkbox = () => view.find('input')
+  assert.equal(checkbox().props.checked, false)
+  assert.ok(!checkbox().props.disabled)
+  assert.match(view.text(), /Use mobile data if Wi-Fi fails to connect.*Data charges may apply/)
+  checkbox().props.onChange({ target: { checked: true } })
+  session.preserveChat.value = true
+  await nextTick()
+  assert.equal(checkbox().parent?.parent?.props.class, 'resume-picker')
+  assert.equal(checkbox().props.checked, true)
+  checkbox().props.onChange({ target: { checked: false } })
+  session.view.value = 'error'
+  await nextTick()
+  assert.equal(checkbox().props.checked, false)
+  checkbox().props.onChange({ target: { checked: true } })
+  assert.deepEqual(session.setCellularFallback.mock.calls.map(call => call.arguments), [[true], [false], [true]])
+  for (const state of ['paused', 'choosing', 'pairing'] as const) {
+    session.view.value = state
+    await nextTick()
+    assert.doesNotMatch(view.text(), /Use mobile data/)
+  }
+})
+
+test('connected settings distinguish actual mobile data use from preference and Iroh path', async t => {
+  const session = fallbackSession(t)
+  session.view.value = 'connected'
+  session.path.value = 'relay'
+  const view = mount(t, './MobileConnection.vue', { session, connected: true })
+  view.find('input').props.onChange({ target: { checked: true } })
+  await nextTick()
+  assert.equal(view.find('input').props.checked, true)
+  assert.doesNotMatch(view.text(), /Mobile data fallback active/)
+  session.usingCellular.value = true
+  await nextTick()
+  assert.ok(view.find('summary', 'Mobile data fallback active'))
+  assert.match(view.text(), /Iroh · Relay/)
+  session.path.value = 'direct'
+  await nextTick()
+  assert.match(view.text(), /Iroh · Direct/)
+  assert.ok(view.find('summary', 'Mobile data fallback active'))
+  session.credentials().target.relayUrl = ''
+  await nextTick()
+  assert.doesNotMatch(view.text(), /mobile data/i)
+})
+
+test('mobile data fallback requires Android Iroh', t => {
+  const session = fallbackSession(t)
+  const unsupported = mount(t, './MobileConnection.vue', { session: { ...session, supportsIroh: false } })
+  assert.doesNotMatch(unsupported.text(), /mobile data/i)
+})
+
+test('mobile data fallback requires a selected Main', t => {
+  const session = fallbackSession(t)
+  session.currentMain.value = ''
+  const unselected = mount(t, './MobileConnection.vue', { session })
+  assert.doesNotMatch(unselected.text(), /mobile data/i)
+})
+
 test('loading hides saved names before selection and initial encrypted pairing offers an optional alias', async t => {
   const { session } = savedSession(t)
   session.currentMain.value = ''
