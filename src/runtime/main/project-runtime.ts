@@ -379,7 +379,7 @@ export async function createProjectRuntime(
 
   // OTel ingest/query store (formerly the standalone observer in app/)
   const otelDbPath = workspacePath(workspace, '.otel.db')
-  const otelStore = new OtelStore(otelDbPath)
+  const otelStore = new OtelStore(otelDbPath, { retention: true })
   // Reuse UI telemetry, but never export historical rows from an earlier runtime.
   const runtimeLogStartId = otelStore.getLatestLogId()
   const realtimeHub = dependencies.realtimeHub ?? new RealtimeHub()

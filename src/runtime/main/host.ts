@@ -139,7 +139,7 @@ export async function startProjectHost(
   const realtimeHub = new RealtimeHub({ projectExists: id => !!catalog.get(id), deferProjectReady: true })
   cleanup.push(() => realtimeHub.close())
   cleanup.push(catalog.observeProjects(() => realtimeHub.invalidateProjects()))
-  const hostOtelStore = new OtelStore(appPaths.hostTelemetry)
+  const hostOtelStore = new OtelStore(appPaths.hostTelemetry, { retention: true })
   let hostTelemetry: ReturnType<typeof initializeNodeTelemetry>
   try { hostTelemetry = initializeNodeTelemetry(hostOtelStore, { serviceName: 'shadow-host' }) }
   catch (error) { hostOtelStore.close(); throw error }

@@ -389,6 +389,7 @@ export async function createSessionDiagnosis(
     trace: {
       available: !!trace, detail: query.view === 'summary' ? 'errors-and-live' : 'all-loaded',
       observedCount: trace?.entries.length ?? 0,
+      retention: 'Retained telemetry only. Ordinary traces can expire after 14 days and error traces after 90 days. Missing spans are not evidence of success or zero usage.',
       entries: spans, hasMore: trace?.hasMore ?? false, nextBeforeId: trace?.nextBeforeId,
       // Same loaded page, including completed successes omitted from summary details.
       spanMetrics: trace?.entries.map(spanMetrics) ?? [],

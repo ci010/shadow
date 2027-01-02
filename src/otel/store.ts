@@ -2,6 +2,7 @@ import { DatabaseSync as Database, type SQLOutputValue } from 'node:sqlite'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { transaction } from '../utils/sqlite.ts'
+import { rollupHostSamples, TelemetryRetention } from './retention.ts'
 import type { SessionTraceResponse, SessionTraceSpan } from './session-trace.ts'
 
 export const HOST_SAMPLE_SCOPE = Object.freeze({ name: 'shadow.host.runtime', version: '1' })
@@ -22,7 +23,9 @@ export class OtelStore {
   private insertSessionSpan: ReturnType<Database['prepare']>
   private liveSpans = new Map<string, () => OtlpSpan>()
 
-  constructor(dbPath: string, options: { readOnly?: boolean } = {}) {
+  private maintenance?: NodeJS.Timeout
+
+  constructor(dbPath: string, options: { readOnly?: boolean; retention?: boolean } = {}) {
     const dir = dirname(dbPath)
     if (!options.readOnly && dir && dir !== '.') {
       mkdirSync(dir, { recursive: true })
@@ -62,6 +65,29 @@ export class OtelStore {
         attributes, resource, scope
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `)
+    if (options.retention && !options.readOnly) this.scheduleRetention()
+  }
+
+  private scheduleRetention(): void {
+    let policy: TelemetryRetention | undefined
+    let warned = false
+    const tick = () => {
+      let backlog = false
+      try {
+        policy ??= new TelemetryRetention(this.db, Date.now())
+        const active = new Set<string>()
+        for (const key of this.liveSpans.keys()) active.add(JSON.parse(key)[0])
+        backlog = policy.step(Date.now(), active)
+        warned = false
+      } catch {
+        if (!warned) console.warn('[telemetry] Retention deferred; keeping unprocessed diagnostics.')
+        warned = true
+      }
+      this.maintenance = setTimeout(tick, backlog ? 2000 : 3600_000).unref()
+    }
+    // Keep schema initialization and the first pass off the startup path.
+    // Rows present at this first pass are protected, including boot diagnostics.
+    this.maintenance = setTimeout(tick, 60_000 + Math.floor(Math.random() * 30_000)).unref()
   }
 
   private initSessionTraceIndex(): void {
@@ -293,10 +319,7 @@ export class OtelStore {
 
   /** Only expire our reserved host series; never prune unrelated OTLP data. */
   pruneHostSamples(beforeMs: number): void {
-    this.db.prepare(`DELETE FROM otel_metrics WHERE id IN (
-      SELECT id FROM otel_metrics WHERE time < ? AND scope = ? AND name GLOB 'shadow.host.*'
-      ORDER BY time LIMIT 2048
-    )`).run(beforeMs, JSON.stringify(HOST_SAMPLE_SCOPE))
+    rollupHostSamples(this.db, beforeMs, JSON.stringify(HOST_SAMPLE_SCOPE))
   }
 
   // ── Query ───────────────────────────────────────────────────────────────
@@ -555,6 +578,8 @@ export class OtelStore {
   }
 
   close(): void {
+    clearTimeout(this.maintenance)
+    this.maintenance = undefined
     this.clearLiveSpans()
     this.db.close()
   }

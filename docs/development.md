@@ -136,6 +136,54 @@ above the 50 ms monitor period. `gc.duration` and `gc.count` cover observed GC
 in that interval. These series contain no user/session labels. Hourly bounded
 cleanup targets samples older than 14 days in the reserved `shadow.host.runtime`
 scope, not other OTLP series. Use `otel_metrics.data` → `asDouble` for values.
+`event_loop.utilization_available` is 1 only for two valid advancing native
+counter snapshots. Otherwise utilization is absent, not zero. This is common in
+embedded runtimes. Older windows lack the flag and may contain unreliable zeros.
+
+#### Telemetry retention and compact snapshots
+
+The host and each Project maintain their own telemetry file. The first online
+maintenance pass (60–90 seconds after opening) records initial span and log ID
+boundaries in `otel_retention`. **Existing rows through those boundaries are
+protected across restarts**, including any trace containing such a row. Newly
+ingested diagnostics are eligible for incremental expiry by recorded event time:
+
+- Untraced debug/trace logs (severity 1–8): 7 days. Other ordinary logs and
+  completed traces: 14 days. Error logs and traces containing an error: 90 days.
+- The last timestamp and highest severity across spans and linked logs in a
+  database govern the whole trace. Unknown timestamps, missing span ends,
+  unaddressable spans and live traces are not eligible for online expiry.
+- Each pass considers at most 256 candidate rows per stream, ordinarily removing
+  up to 256 rows. A complete trace can occupy a pass alone (up to 512 rows).
+  Oversized groups or more than 2 MiB of measured payload require offline
+  compaction. There is no live `VACUUM`. Expiry is best effort, not a disk quota.
+- Expiry rolls counts, errors and span duration totals/peaks (ms) into
+  `otel_hourly`, keyed by UTC hour and kind. Known host series roll up sample
+  counts, sums and peaks in their original units. `total_value / samples` is a
+  sample mean, not an hourly percentile. Aggregates target 365 days. No trace
+  IDs or log bodies enter them. Diagnosis shows **retained** evidence only;
+  missing evidence does not imply success. Conversation records, Work and
+  `stats.sqlite` usage/cost accounting are separate and not modified.
+
+For historical data use one **telemetry** database at a time. The default
+estimate can run online (it scans the database; prefer a low-traffic period).
+For a replacement candidate stop all writers first, keep a verified backup and
+allow space for both the private working copy and SQLite's vacuum files:
+
+```sh
+src="$HOME/.shadow/telemetry/host.db" # or projects/<id>/state/telemetry/otel.db
+node --import tsx scripts/compact-telemetry.ts --db "$src"
+# Only when a separate, disposable compact copy is wanted:
+node --import tsx scripts/compact-telemetry.ts --db "$src" --out "$HOME/host-compact-$(date +%Y%m%d-%H%M%S).db"
+```
+
+The report counts eligible span rows, log rows and distinct linked traces,
+not bytes. The offline policy includes pre-boundary and large traces; it does
+not prune metric rows. The tool uses SQLite backup (including committed WAL),
+compacts and checks the **copy** and publishes it only at an unused path on a
+filesystem supporting hard links. It never installs that copy, merges later
+writes or deletes the original. Treat snapshots as sensitive. Do not swap a
+single file under a running process or combine it with old WAL/SHM files.
 
 For `v:sessions` root grep, a `session.search` span summarizes direct history
 reads (`history.reads`, `history.failed`, `history.slow`, `history.total_ms`,
