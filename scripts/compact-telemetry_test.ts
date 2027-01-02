@@ -164,3 +164,51 @@ test('rejects duplicate-ID layouts and inconsistent span ownership before snapsh
     } finally { db.close() }
   })
 })
+
+test('optional inventory repair keeps endpoint samples, trace membership, other errors and exact counts', async () => {
+  await withTempWorkspace(async root => {
+    const src = join(root, 'source.db'), out = join(root, 'new.db')
+    new OtelStore(src).close()
+    const db = new DatabaseSync(src)
+    const hour = Math.floor(Date.now() / 3600_000) * 3600_000 - 8 * 86400_000
+    const body = JSON.stringify({ stringValue: '[sessions] Cannot resolve inference defaults for private-body: synthetic' })
+    const scope = JSON.stringify({ name: 'shadow-console', version: '0.1.0' })
+    try {
+      const insert = db.prepare(`INSERT INTO otel_logs(time,observed_time,body,scope,trace_id,span_id,severity,severity_text)
+        VALUES(?,?,?,?,?,?,17,'ERROR')`)
+      for (const dt of [5, 1, 3, 4, 2]) {
+        const add = (time: number, text = body, source = scope, trace = 'private-trace', span = 'a') =>
+          insert.run(time, time, text, source, trace, span)
+        add(hour + dt)
+        add(hour + dt, body, scope, 'private-trace', 'b')
+        add(hour + dt, body, scope, 'private-trace-2')
+        add(hour + dt + 3600_000)
+        add(hour + dt + 7 * 86400_000)
+        add(hour + dt, body, 'external')
+        add(hour + dt, JSON.stringify({ stringValue: 'unrelated failure' }))
+      }
+    } finally { db.close() }
+    const original = readFileSync(src)
+    const execute = (file: string, output?: string) => {
+      const args = ['--import', 'tsx', 'scripts/compact-telemetry.ts', '--db', file]
+      if (output) args.push('--out', output)
+      const result = spawnSync(process.execPath, [...args, '--fold-inventory-errors'], { encoding: 'utf8' })
+      assert.equal(result.status, 0, result.stderr)
+      assert.doesNotMatch(result.stdout + result.stderr, /private-body|private-trace/)
+      return JSON.parse(result.stdout)
+    }
+    const preview = execute(src)
+    assert.equal(preview.foldedLogs, 12)
+    assert.equal(preview.foldedBodyBytes, Buffer.byteLength(body) * 12)
+    assert.deepEqual(execute(src, out), { ...preview, mode: 'snapshot' })
+    assert.deepEqual(readFileSync(src), original)
+    assert.equal(execute(out).foldedLogs, 0)
+    const copy = new DatabaseSync(out, { readOnly: true })
+    try {
+      assert.equal(copy.prepare('SELECT count(*) n FROM otel_logs').get()?.n, 23)
+      assert.deepEqual(copy.prepare(`SELECT time FROM otel_logs WHERE scope=? AND body=? AND trace_id=? AND span_id='a'
+        AND time < ? ORDER BY time`).all(scope, body, 'private-trace', hour + 3600_000).map(r => r.time), [hour + 1, hour + 5])
+      assert.equal(copy.prepare('SELECT sum(errors) n FROM otel_hourly').get()?.n, 12)
+    } finally { copy.close() }
+  })
+})

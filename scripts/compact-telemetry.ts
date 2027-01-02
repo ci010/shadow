@@ -1,10 +1,11 @@
 import { linkSync, lstatSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { backup, DatabaseSync } from 'node:sqlite'
-import { sweepTelemetry } from '../src/otel/retention.ts'
+import { foldInventoryErrors, sweepTelemetry } from '../src/otel/retention.ts'
 
-const usage = `Usage: node --import tsx scripts/compact-telemetry.ts --db ABSOLUTE_PATH [--out NEW_ABSOLUTE_PATH]
-Without --out: online read-only estimate. With --out: write a standalone snapshot only.`
+const usage = `Usage: node --import tsx scripts/compact-telemetry.ts --db ABSOLUTE_PATH [--out NEW_ABSOLUTE_PATH] [--fold-inventory-errors]
+Without --out: online read-only estimate. With --out: write a standalone snapshot only.
+Optional fold: retain first and last samples per hour of exact repeated legacy inventory errors, not every occurrence.`
 
 // Match the store's layout, including v1 databases upgraded by adding name at the end.
 const tables = {
@@ -57,13 +58,19 @@ function checkFiles(path: string, output: boolean) {
   }
 }
 
-function compact(path: string) {
+function processSnapshot(db: DatabaseSync, dryRun: boolean, fold: boolean) {
+  const now = Date.now()
+  const report = sweepTelemetry(db, now, { dryRun })
+  return fold ? { ...report, ...foldInventoryErrors(db, now, dryRun) } : report
+}
+
+function compact(path: string, fold: boolean) {
   const db = new DatabaseSync(path)
   try {
     validate(db) // Check the actual snapshot, not just the earlier live schema.
     db.exec('PRAGMA journal_mode = DELETE')
     checkOwnership(db)
-    const report = sweepTelemetry(db, Date.now(), { dryRun: false })
+    const report = processSnapshot(db, false, fold)
     db.exec('VACUUM')
     checkOwnership(db)
     const checks = db.prepare('PRAGMA integrity_check').all()
@@ -74,7 +81,7 @@ function compact(path: string) {
   }
 }
 
-async function run(source: string, out?: string) {
+async function run(source: string, fold: boolean, out?: string) {
   checkFiles(source, false)
   const db = new DatabaseSync(source, { readOnly: true })
   let temp: string | undefined
@@ -82,7 +89,7 @@ async function run(source: string, out?: string) {
     let snapshot: string
     try {
       validate(db)
-      if (!out) return sweepTelemetry(db, Date.now(), { dryRun: true })
+      if (!out) return processSnapshot(db, true, fold)
       checkFiles(out, true)
       // Stage on the destination volume, never in a predictable shared file.
       temp = mkdtempSync(join(dirname(out), '.compact-telemetry-'))
@@ -92,7 +99,7 @@ async function run(source: string, out?: string) {
     } finally {
       db.close()
     }
-    const report = compact(snapshot)
+    const report = compact(snapshot, fold)
     checkFiles(out, true)
     // Atomic no-clobber publication: rename could replace a file created during backup.
     linkSync(snapshot, out)
@@ -111,6 +118,8 @@ function absoluteFile(path: string) {
 
 async function main(args: string[]) {
   if (args.length === 1 && args[0] === '--help') return console.log(usage)
+  const fold = args.at(-1) === '--fold-inventory-errors'
+  if (fold) args = args.slice(0, -1)
   if (args[0] !== '--db' || !(args.length === 2 || (args.length === 4 && args[2] === '--out'))) {
     throw new Error('Invalid arguments')
   }
@@ -121,8 +130,8 @@ async function main(args: string[]) {
     // Never publish into a live or potential SQLite sidecar location.
     if (/-(wal|shm|journal)$/i.test(out)) throw new Error('Reserved filename')
   }
-  const { spans, logs, traces } = await run(source, out)
-  console.log(JSON.stringify({ mode: out ? 'snapshot' : 'estimate', spans, logs, traces }))
+  const report = await run(source, fold, out)
+  console.log(JSON.stringify({ mode: out ? 'snapshot' : 'estimate', ...report }))
 }
 
 if (import.meta.main) {

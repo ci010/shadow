@@ -22,6 +22,7 @@ import type { Executor } from '../execution/executor.ts'
 import { SessionManager } from './session-manager.ts'
 import { resolveInWorkspace } from '../execution/filesystem/local-files.ts'
 import {
+  createSessionInventoryReader,
   resolveSessionFileBase,
   sessionsApiPlugin,
   workdirUnavailableApiResult,
@@ -1022,4 +1023,30 @@ test('navigation revalidates agent-created attention eligibility independently o
   assert.equal(JSON.stringify(blocked).includes('private-channel'), false)
   delete state.channelBoundary
   assert.equal((await load()).attentionEligible, true)
+})
+
+test('inventory defaults failures aggregate per reader, never expose row IDs and never cache a broken binding', async t => {
+  let now = 123, broken = true
+  t.mock.method(performance, 'now', () => now)
+  const errors = t.mock.method(console, 'error', () => {})
+  const states = Array.from({ length: 100 }, (_, i) => ({ sessionId: `web:private-${i}`, segmentIndex: 0, name: 'Synthetic' }))
+  const manager = {
+    listSummaryStates: async () => states, inputs: new Map(),
+    getSessionInferenceDefaults: () => {
+      if (broken) throw new Error('private-error-content')
+      return { model: 'recovered' }
+    },
+  } as unknown as SessionManager
+  const read = createSessionInventoryReader(manager)
+  for (let i = 0; i < 3; i++) assert.equal((await read()).sessions[0].inferenceDefaults, null)
+  assert.equal(errors.mock.callCount(), 1)
+  assert.match(String(errors.mock.calls[0]!.arguments[0]), /failedRows=100 failedPulls=1/)
+  await createSessionInventoryReader(manager)()
+  assert.equal(errors.mock.callCount(), 2, 'another Project is not suppressed')
+  broken = false
+  now += 60_000
+  assert.deepEqual((await read()).sessions[0].inferenceDefaults, { model: 'recovered' })
+  assert.equal(errors.mock.callCount(), 3)
+  assert.match(String(errors.mock.calls[2]!.arguments[0]), /failedRows=200 failedPulls=2/)
+  assert.doesNotMatch(JSON.stringify(errors.mock.calls.map(call => call.arguments)), /private/)
 })

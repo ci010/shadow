@@ -82,6 +82,60 @@ export function sweepTelemetry(db: DatabaseSync, nowMs: number, options: { dryRu
   })
 }
 
+const inventoryPrefix = '[sessions] Cannot resolve inference defaults for '
+
+/** Optional historical repair, never scheduled online. For this one noisy
+ * console site keep the oldest and newest example for each exact signature
+ * per UTC hour. The stable time order also makes repeated passes idempotent.
+ * Exclude rows eligible for ordinary expiry to keep estimates additive. */
+export function foldInventoryErrors(db: DatabaseSync, now: number, dryRun: boolean) {
+  const dates = cutoffs(now)
+  return transaction(db, () => {
+    if (!dryRun) {
+      initRollups(db)
+      db.exec('CREATE TEMP TABLE fold_ids(id INTEGER PRIMARY KEY)')
+    }
+    const mark = dryRun ? undefined : db.prepare('INSERT INTO temp.fold_ids VALUES (?)')
+    const rows = db.prepare(`SELECT id, time, octet_length(body) AS bytes,
+      json_array(trace_id, span_id, body, attributes, resource) AS signature
+      FROM otel_logs INDEXED BY idx_logs_time
+      WHERE time >= ? AND time < ? AND time = observed_time AND severity=17 AND severity_text='ERROR'
+        AND scope=? AND substr(body,1,?)=?
+        AND coalesce(octet_length(body),0) + coalesce(octet_length(attributes),0) + coalesce(octet_length(resource),0)
+          + coalesce(octet_length(trace_id),0) + coalesce(octet_length(span_id),0) <= 16384
+      ORDER BY time DESC, id ASC`)
+    // Never persist keys, payloads or individual identifiers in rollups. If a
+    // bucket is full, leave new groups untouched rather than guessing equality.
+    const seen = new Map<string, { middle?: { id: number; bytes: number } }>()
+    const prefix = '{"stringValue":"' + inventoryPrefix
+    let hour = -1, used = 0, foldedLogs = 0, foldedBodyBytes = 0
+    for (const row of rows.iterate(dates.$error, dates.$debug, '{"name":"shadow-console","version":"0.1.0"}', prefix.length, prefix)) {
+      const bucket = Math.floor(Number(row.time) / 3600000)
+      if (hour !== bucket) { seen.clear(); hour = bucket; used = 0 }
+      const signature = String(row.signature)
+      const group = seen.get(signature)
+      if (!group) {
+        if (seen.size >= 16384 || used + signature.length > 8 * 1024 * 1024) continue
+        seen.set(signature, {})
+        used += signature.length
+        continue
+      }
+      if (group.middle) {
+        mark?.run(group.middle.id)
+        foldedLogs++
+        foldedBodyBytes += group.middle.bytes
+      }
+      group.middle = { id: Number(row.id), bytes: Number(row.bytes) }
+    }
+    if (!dryRun) {
+      const removed = expire(db, 'logs', 'id IN (SELECT id FROM temp.fold_ids)')
+      if (removed !== foldedLogs) throw new Error('Unexpected telemetry fold count')
+      db.exec('DROP TABLE temp.fold_ids')
+    }
+    return { foldedLogs, foldedBodyBytes }
+  })
+}
+
 // Online maintenance only examines rows created after this feature was first
 // enabled. Pre-existing diagnostics require an explicit offline snapshot. Scan
 // by monotonic ingestion ID, not timestamp: exporters can send old data late.

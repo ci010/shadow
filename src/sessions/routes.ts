@@ -201,6 +201,9 @@ export function createSessionInventoryReader(sessions: SessionManager, options: 
   // Recreated logical IDs must not reuse titles from a deleted execution's log.
   const stateIdentities = new WeakMap<object, number>()
   let nextStateIdentity = 0
+  // This reader belongs to one Project. A broken binding may affect thousands
+  // of rows and multiple subscribers. Report counts, not per-row stacks or IDs.
+  let nextFailureReport = 0, failedRows = 0, failedPulls = 0
   let sidebarConnections: ReturnType<NonNullable<typeof options.sidebarConnections>> | undefined
   return async (summary = true, scope: string | undefined = 'full', requestedIds?: string[]) => {
     const selected = requestedIds ? new Set(requestedIds) : undefined
@@ -285,6 +288,7 @@ export function createSessionInventoryReader(sessions: SessionManager, options: 
       : (await sessions.listHistorySessions()).filter(state => !isRealtimeHub(state.sessionId) && state.agentType !== 'work-observer' && (!selected || selected.has(state.sessionId)))
     // Never retain assignment snapshots across pulls, even if no event fired.
     const inventoryInference = sessions.createInventoryInferenceReader?.()
+    let failures = 0
     const count = history?.length ?? visible.length
     for (let index = 0; index < count; index++) {
       const state = history ? await sessions.readSessionState(history[index]!.sessionId) : states[visible[index]!.stateIndex]!
@@ -314,8 +318,8 @@ export function createSessionInventoryReader(sessions: SessionManager, options: 
       if (state && execution.mode === 'session') {
         try {
           inferenceDefaults = sessions.getSessionInferenceDefaults(session.sessionId, inventoryInference)
-        } catch (error) {
-          console.error(`[sessions] Cannot resolve inference defaults for ${session.sessionId}:`, error)
+        } catch {
+          failures++
           inferenceDefaults = null
         }
       }
@@ -436,6 +440,12 @@ export function createSessionInventoryReader(sessions: SessionManager, options: 
       }
     }
 
+    if (failures) { failedRows += failures; failedPulls++ }
+    if (failedRows && performance.now() >= nextFailureReport) {
+      console.error(`[sessions] Inventory defaults unavailable: failedRows=${failedRows} failedPulls=${failedPulls}`)
+      nextFailureReport = performance.now() + 60_000
+      failedRows = failedPulls = 0
+    }
     if (summary) {
       if (pendingTitles.length) await readStatePool(pendingTitles, read => read())
       return summaryInventory(enrichedSessions)

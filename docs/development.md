@@ -177,7 +177,21 @@ node --import tsx scripts/compact-telemetry.ts --db "$src"
 node --import tsx scripts/compact-telemetry.ts --db "$src" --out "$HOME/host-compact-$(date +%Y%m%d-%H%M%S).db"
 ```
 
-The report counts eligible span rows, log rows and distinct linked traces,
+For the legacy session inventory error flood only, append `--fold-inventory-errors`
+as the final argument to either command. Without `--out` this is still a read-only
+estimate. **This is an opt-in, lossy exception to 90-day error retention on the
+copy**, not a general error filter. For the original Shadow console
+`[sessions] Cannot resolve inference defaults for …` errors aged 7–90 days,
+keep the first and last samples of each exact body, attributes, resource, trace
+and span combination per UTC hour. Only middle occurrences contribute to
+`foldedLogs` and `foldedBodyBytes`; the latter counts JSON body bytes, not disk
+space. Their error counts go to `otel_hourly` and their individual timestamps
+are no longer available. Oversize records, unmatched scopes and new signatures
+beyond the per-hour memory budget are left alone. The runtime never applies this
+flag. New failures are reported as per-inventory counts at most once per minute
+per reader on subsequent pulls, without copying session names or exception text.
+
+The ordinary report counts eligible span rows, log rows and distinct linked traces,
 not bytes. The offline policy includes pre-boundary and large traces; it does
 not prune metric rows. The tool uses SQLite backup (including committed WAL),
 compacts and checks the **copy** and publishes it only at an unused path on a
